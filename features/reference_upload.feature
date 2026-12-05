@@ -2,7 +2,7 @@ Feature: Manage the active reference recording on the landing page
 
   Scenario: Upload, replace, and remove the reference recording
     When the operator opens the landing page
-    Then the page shows a WAV file picker and an audio preview
+    Then the page shows a WAV and M4A file picker and an audio preview
     When the operator uploads the first reference recording
     Then the browser can retrieve the first recording for playback
     When the operator uploads the second reference recording
@@ -12,7 +12,36 @@ Feature: Manage the active reference recording on the landing page
     And the service restarts
     Then no reference is available for playback
     When the client calls synthesize_speech with the transcript "Hello from Chatterbox."
-    Then the MCP tool returns an error mentioning "Upload a reference WAV"
+    Then the MCP tool returns an error mentioning "Upload a reference recording"
+
+  Scenario Outline: Use an M4A upload for playback and speech synthesis
+    Given the operator uploaded the first reference recording
+    When the operator uploads an M4A recording of <seconds> seconds as <media_type>
+    And the service restarts
+    Then the saved recording plays as <seconds> seconds of PCM WAV
+    When the Playground submits the transcript "Hello from the M4A reference."
+    Then the Playground receives playable PCM WAV audio
+    And the renderer received the transcript "Hello from the M4A reference." and the converted recording
+    When the client calls synthesize_speech with the transcript "Hello from MCP."
+    Then the call returns one playable PCM WAV audio block with MIME type audio/wav
+    And the renderer received the transcript "Hello from MCP." and the converted recording
+
+    Examples:
+      | seconds | media_type  |
+      | 6       | audio/mp4   |
+      | 30      | audio/x-m4a |
+
+  Scenario Outline: Reject an M4A replacement that cannot be used
+    Given the operator uploaded the first reference recording
+    When the operator attempts to replace it with <kind> M4A audio
+    Then the upload is rejected with HTTP 422
+    And the browser can retrieve the first recording for playback
+
+    Examples:
+      | kind      |
+      | malformed |
+      | 5-second  |
+      | 31-second |
 
   Scenario Outline: Reject an invalid replacement and keep the current recording
     Given the operator uploaded the first reference recording

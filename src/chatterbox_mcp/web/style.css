@@ -21,7 +21,7 @@ header > p:last-child, section > p { margin-top: .55rem; }
 .brand { color: var(--accent); margin-bottom: .65rem; font-weight: 700; }
 .voice-controls { display: grid; grid-template-columns: 1.25fr 1fr; gap: 1rem; }
 .voice-controls > section, .playground { border: 1px solid var(--border); background: #1f2330; border-radius: 1rem; padding: 1.5rem; min-width: 0; }
-form, .playground-input { display: grid; gap: .65rem; margin-top: 1.4rem; }
+.upload-input, .playground-input { display: grid; gap: .65rem; margin-top: 1.4rem; }
 label { font-size: .9rem; font-weight: 650; }
 input, button, textarea { font: inherit; }
 input[type="file"] { max-width: 100%; width: 100%; border: 1px dashed var(--border); border-radius: .55rem; padding: .55rem; background: #181b25; }

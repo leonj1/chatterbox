@@ -11,7 +11,7 @@ Feature: Generate speech from a transcript over MCP
 
   Scenario: Request speech before uploading a reference
     When the client calls synthesize_speech with the transcript "Hello from Chatterbox."
-    Then the MCP tool returns an error mentioning "Upload a reference WAV"
+    Then the MCP tool returns an error mentioning "Upload a reference recording"
     And the renderer was never called
 
   Scenario Outline: Reject an invalid transcript

@@ -1,4 +1,3 @@
-const form = document.querySelector('#upload-form');
 const recording = document.querySelector('#recording');
 const save = document.querySelector('#save');
 const remove = document.querySelector('#remove');
@@ -7,6 +6,7 @@ const activeState = document.querySelector('#active-state');
 const feedback = document.querySelector('#feedback');
 const referencePath = '/reference';
 const maxBytes = 10 * 1024 * 1024;
+const uploadTypes = new Map([['wav', 'audio/wav'], ['m4a', 'audio/mp4']]);
 let previewUrl;
 
 document.querySelector('#endpoint').textContent = new URL('/mcp', location.href).href;
@@ -50,12 +50,16 @@ async function refreshPreview() {
 
 recording.addEventListener('change', () => setBusy(false));
 
-form.addEventListener('submit', async event => {
-  event.preventDefault();
+save.addEventListener('click', async () => {
   const file = recording.files[0];
   if (!file) return;
+  const mediaType = uploadTypes.get(file.name.toLowerCase().split('.').pop());
+  if (!mediaType) {
+    message('Choose a WAV or M4A file.', true);
+    return;
+  }
   if (file.size > maxBytes) {
-    message('Choose a WAV file of 10 MiB or less.', true);
+    message('Choose a WAV or M4A file of 10 MiB or less.', true);
     return;
   }
   const replaced = Boolean(previewUrl);
@@ -64,13 +68,18 @@ form.addEventListener('submit', async event => {
   try {
     const response = await fetch(referencePath, {
       method: 'PUT',
-      headers: { 'Content-Type': 'audio/wav' },
+      headers: { 'Content-Type': mediaType },
       body: file,
     });
     if (!response.ok) throw new Error(await response.text());
-    showPreview(file.slice(0, file.size, 'audio/wav'));
-    form.reset();
+    recording.value = '';
     message(replaced ? 'Recording replaced.' : 'Recording uploaded.');
+    try {
+      await refreshPreview();
+    } catch {
+      showPreview();
+      activeState.textContent = 'Could not load the saved recording. Reload the page to try again.';
+    }
   } catch (error) {
     message(error.message || 'Upload failed. Try again.', true);
   } finally {

@@ -11,7 +11,7 @@ Feature: Try the active voice in the Playground
   Scenario: Ask for a reference recording when none is active
     When the Playground submits the transcript "Hello from the Playground."
     Then the HTTP response status is 503
-    And the Playground error mentions "Upload a reference WAV"
+    And the Playground error mentions "Upload a reference recording"
     And the renderer was never called
 
   Scenario Outline: Reject a transcript beyond the character limit
@@ -38,5 +38,5 @@ Feature: Try the active voice in the Playground
   Scenario: Report generation errors from a background job
     When the browser starts a speech job with a 25-character transcript
     Then the speech job ends with HTTP 503
-    And the Playground error mentions "Upload a reference WAV"
+    And the Playground error mentions "Upload a reference recording"
     And the renderer was never called

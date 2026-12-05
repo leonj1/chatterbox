@@ -79,7 +79,9 @@ pip install -e '.[mcp]'
 chatterbox-mcp
 ```
 
-Open `http://127.0.0.1:8000/` and upload a 6–30 second mono or stereo PCM WAV file at 8–96 kHz and up to 10 MiB. About 10 seconds of clear speech works well. Use a voice you have permission to use. The page plays, replaces, and removes the recording. By default the service saves one active WAV in `.chatterbox-mcp/`. Use `--data-dir` to change the location, or `--initial-reference voice.wav` to seed an empty data directory at startup.
+Open `http://127.0.0.1:8000/` and upload a 6–30 second WAV or M4A file up to 10 MiB. WAV uploads must be mono or stereo PCM at 8–96 kHz. For M4A uploads, install `ffmpeg` and `ffprobe` on the server's PATH. The service converts M4A to WAV for playback and synthesis. About 10 seconds of clear speech works well. Use a voice you have permission to use.
+
+The page plays, replaces, and removes the recording. By default the service saves one active WAV in `.chatterbox-mcp/`. Use `--data-dir` to change the location or `--initial-reference voice.wav` or `--initial-reference voice.m4a` to seed an empty data directory at startup.
 
 To try the active voice on the landing page, enter up to 5,000 characters of English text in **Playground**, select **Generate audio**, then play the result. Long transcripts can take several minutes on CPU.
 
@@ -89,7 +91,7 @@ The first synthesis loads English Chatterbox Nano on CPU and downloads weights i
 
 For remote use, put the service behind an authenticated HTTPS reverse proxy, keeping the service on loopback. Preserve the external `Host` header and pass the exact public origin to `chatterbox-mcp --origin https://voice.example.com`. Configure the MCP client to authenticate to the proxy. Keep the service data directory private and avoid logging request bodies at the proxy.
 
-Run the Gherkin acceptance tests with a deterministic renderer.
+Run the Gherkin acceptance tests with a deterministic renderer. The M4A scenarios require FFmpeg and ffprobe.
 
 ```sh
 pip install -e '.[mcp,bdd]'

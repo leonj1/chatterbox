@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import subprocess
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -129,11 +130,12 @@ def open_page(context):
     context.response = context.service.http.get("/")
 
 
-@then('the page shows a WAV file picker and an audio preview')
+@then('the page shows a WAV and M4A file picker and an audio preview')
 def check_page(context):
     assert context.response.status_code == 200
     assert 'type="file"' in context.response.text
-    assert 'accept=".wav,audio/wav"' in context.response.text
+    assert 'accept=".wav,.m4a,audio/wav,audio/mp4,audio/m4a,audio/x-m4a"' in context.response.text
+    assert 'id="save" type="button"' in context.response.text
     assert '<audio id="preview"' in context.response.text
 
 
@@ -230,6 +232,44 @@ def check_preview(context, name):
     assert response.headers["content-type"] == "audio/wav"
     assert response.headers["cache-control"] == "no-store"
     assert response.content == context.recordings[name]
+
+
+def m4a_recording(context, seconds):
+    path = context.service.directory / "fixture.m4a"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=sample_rate=44100:duration={seconds}",
+         "-c:a", "aac", str(path)],
+        check=True, timeout=10,
+    )
+    return path.read_bytes()
+
+
+@when('the operator uploads an M4A recording of {seconds:d} seconds as {media_type}')
+def upload_m4a(context, seconds, media_type):
+    context.response = context.service.http.put(
+        "/reference", content=m4a_recording(context, seconds),
+        headers={"Content-Type": media_type, "Origin": context.service.url},
+    )
+    check_status(context, 204)
+
+
+@then('the saved recording plays as {seconds:d} seconds of PCM WAV')
+def check_converted_preview(context, seconds):
+    response = context.service.http.get("/reference")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    check_pcm_wav(response.content)
+    with wave.open(BytesIO(response.content), "rb") as wav:
+        assert wav.getnframes() == seconds * wav.getframerate()
+    context.recordings["converted"] = response.content
+
+
+@when('the operator attempts to replace it with {kind} M4A audio')
+def upload_invalid_m4a(context, kind):
+    data = b"Invalid M4A" if kind == "malformed" else m4a_recording(context, int(kind.split("-")[0]))
+    context.response = context.service.http.put(
+        "/reference", content=data, headers={"Content-Type": "audio/mp4"},
+    )
 
 
 @when('the service restarts')

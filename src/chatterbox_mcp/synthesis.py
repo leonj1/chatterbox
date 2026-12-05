@@ -73,7 +73,7 @@ class SynthesisWorker:
                         "Speech synthesis failed. Check the model cache, device, and reference audio, then retry."
                     ) from exc
         except FileNotFoundError as exc:
-            raise SynthesisError("Upload a reference WAV on the landing page (/) before synthesizing.") from exc
+            raise SynthesisError("Upload a reference recording on the landing page (/) before synthesizing.") from exc
         except OSError as exc:
             logger.error("Reference storage failed (%s)", type(exc).__name__)
             raise SynthesisError("Could not read the reference recording. Check the service data directory.") from exc

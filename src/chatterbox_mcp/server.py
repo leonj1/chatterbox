@@ -20,7 +20,15 @@ from starlette.responses import FileResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from .reference import MAX_REFERENCE_BYTES, InvalidReference, ReferenceStore, ReferenceTooLarge
+from .reference import (
+    MAX_REFERENCE_BYTES,
+    REFERENCE_MEDIA_TYPES,
+    WAV_MEDIA_TYPE,
+    InvalidReference,
+    ReferenceDecoderUnavailable,
+    ReferenceStore,
+    ReferenceTooLarge,
+)
 from .synthesis import ChatterboxSynthesizer, SynthesisError, SynthesisWorker
 
 WEB_ROOT = Path(__file__).with_name("web")
@@ -73,7 +81,7 @@ def create_app(
     )
     mcp = FastMCP(
         "Chatterbox",
-        instructions="Upload a reference WAV at /, then call synthesize_speech with your transcript.",
+        instructions="Upload a WAV or M4A reference recording at /, then call synthesize_speech with your transcript.",
         streamable_http_path="/mcp",
         stateless_http=True,
         json_response=True,
@@ -177,15 +185,16 @@ def create_app(
                 await to_thread.run_sync(reference.remove)
                 return Response(status_code=204, headers=AUDIO_HEADERS)
 
-            if request.headers.get("content-type", "").lower() != "audio/wav":
-                return audio_error("Send the WAV file with Content-Type audio/wav.", 415)
+            media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if media_type not in REFERENCE_MEDIA_TYPES:
+                return audio_error("Send a WAV (audio/wav) or M4A (audio/mp4) file.", 415)
 
             body = bytearray()
             async for chunk in request.stream():
                 if len(body) + len(chunk) > MAX_REFERENCE_BYTES:
                     raise ReferenceTooLarge()
                 body.extend(chunk)
-            await to_thread.run_sync(reference.replace, body)
+            await to_thread.run_sync(reference.replace, body, media_type)
             return Response(status_code=204, headers=AUDIO_HEADERS)
         except FileNotFoundError:
             if request.method in ("GET", "HEAD"):
@@ -193,6 +202,8 @@ def create_app(
             return audio_error("Reference storage is unavailable. Check the service data directory.", 500)
         except ReferenceTooLarge as exc:
             return audio_error(str(exc), 413)
+        except ReferenceDecoderUnavailable as exc:
+            return audio_error(str(exc), 503)
         except InvalidReference as exc:
             return audio_error(str(exc), 422)
         except OSError as exc:
@@ -250,7 +261,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--data-dir", type=Path, default=Path(".chatterbox-mcp"))
-    parser.add_argument("--initial-reference", type=Path, help="Load this WAV if no recording is saved")
+    parser.add_argument("--initial-reference", type=Path, help="Load this WAV or M4A if no recording is saved")
     parser.add_argument("--model", choices=["nano", "turbo"], default="nano")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--origin", type=http_origin, action="append", default=[], help="Allow this reverse proxy origin")
@@ -261,8 +272,9 @@ def main() -> None:
     try:
         reference = ReferenceStore(args.data_dir)
         if args.initial_reference and not reference.active.exists():
+            media_type = "audio/mp4" if args.initial_reference.suffix.lower() == ".m4a" else WAV_MEDIA_TYPE
             with args.initial_reference.open("rb") as audio:
-                reference.replace(audio.read(MAX_REFERENCE_BYTES + 1))
+                reference.replace(audio.read(MAX_REFERENCE_BYTES + 1), media_type)
     except (OSError, InvalidReference) as exc:
         parser.error(str(exc))
 

@@ -19,12 +19,12 @@
     <div class="voice-controls">
       <section aria-labelledby="upload-title">
         <h2 id="upload-title">Upload a recording</h2>
-        <p id="recording-guide">Choose a 6–30 second PCM WAV up to 10 MiB. About 10 seconds of clear speech works well. Use a voice you have permission to use.</p>
-        <form id="upload-form">
-          <label for="recording">WAV file</label>
-          <input id="recording" type="file" accept=".wav,audio/wav" aria-describedby="recording-guide" required disabled>
-          <button id="save" type="submit" disabled>Upload recording</button>
-        </form>
+        <p id="recording-guide">Choose a 6–30 second PCM WAV or M4A up to 10 MiB. About 10 seconds of clear speech works well. Use a voice you have permission to use.</p>
+        <div class="upload-input">
+          <label for="recording">Audio file</label>
+          <input id="recording" type="file" accept=".wav,.m4a,audio/wav,audio/mp4,audio/m4a,audio/x-m4a" aria-describedby="recording-guide" disabled>
+          <button id="save" type="button" disabled>Upload recording</button>
+        </div>
       </section>
 
       <section aria-labelledby="active-title">
