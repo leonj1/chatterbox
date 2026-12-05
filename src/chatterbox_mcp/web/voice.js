@@ -8,6 +8,7 @@ const referencePath = '/reference';
 const maxBytes = 10 * 1024 * 1024;
 const uploadTypes = new Map([['wav', 'audio/wav'], ['m4a', 'audio/mp4']]);
 let previewUrl;
+let referenceVersion = 0;
 
 document.querySelector('#endpoint').textContent = new URL('/mcp', location.href).href;
 
@@ -35,10 +36,20 @@ function setBusy(busy) {
   recording.disabled = busy;
   save.disabled = busy || recording.files.length === 0;
   remove.disabled = busy;
+  document.dispatchEvent(new Event('referencechange'));
+}
+
+function canGenerateSpeech() {
+  return Boolean(previewUrl) && !recording.disabled && recording.files.length === 0;
+}
+
+function referenceChanged() {
+  referenceVersion += 1;
+  document.dispatchEvent(new Event('referencechange'));
 }
 
 async function refreshPreview() {
-  const response = await fetch(referencePath);
+  const response = await fetch(referencePath, { cache: 'no-store' });
   if (response.status === 404) {
     showPreview();
   } else if (response.ok) {
@@ -48,7 +59,10 @@ async function refreshPreview() {
   }
 }
 
-recording.addEventListener('change', () => setBusy(false));
+recording.addEventListener('change', () => {
+  message(recording.files.length ? 'Upload the selected recording before generating audio.' : '');
+  setBusy(false);
+});
 
 save.addEventListener('click', async () => {
   const file = recording.files[0];
@@ -73,6 +87,7 @@ save.addEventListener('click', async () => {
     });
     if (!response.ok) throw new Error(await response.text());
     recording.value = '';
+    referenceChanged();
     message(replaced ? 'Recording replaced.' : 'Recording uploaded.');
     try {
       await refreshPreview();
@@ -94,6 +109,7 @@ remove.addEventListener('click', async () => {
     const response = await fetch(referencePath, { method: 'DELETE' });
     if (!response.ok) throw new Error(await response.text());
     showPreview();
+    referenceChanged();
     message('Recording removed.');
     recording.disabled = false;
     recording.focus();

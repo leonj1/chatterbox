@@ -44,6 +44,7 @@ class Service:
     def __init__(self, directory: Path, renderer: Renderer):
         self.directory = directory
         self.renderer = renderer
+        self.capacity = 1
 
     def __enter__(self):
         self.start()
@@ -59,7 +60,7 @@ class Service:
         port = self.socket.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
         self.http = httpx.Client(base_url=self.url, timeout=10)
-        app = create_app(self.directory, port=port, render=self.renderer, capacity=1)
+        app = create_app(self.directory, port=port, render=self.renderer, capacity=self.capacity)
         self.server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
         self.thread = Thread(target=self.server.run, kwargs={"sockets": [self.socket]}, daemon=True)
         self.thread.start()

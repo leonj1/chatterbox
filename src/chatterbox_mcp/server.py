@@ -15,6 +15,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
 from mcp.types import AudioContent
 from starlette.applications import Starlette
+from starlette.datastructures import MutableHeaders
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import FileResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
@@ -32,7 +33,7 @@ from .reference import (
 from .synthesis import ChatterboxSynthesizer, SynthesisError, SynthesisWorker
 
 WEB_ROOT = Path(__file__).with_name("web")
-AUDIO_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+AUDIO_HEADERS = {"X-Content-Type-Options": "nosniff"}
 MAX_MCP_CHARACTERS = 300
 MAX_PLAYGROUND_CHARACTERS = 5_000
 MAX_TRANSCRIPT_BYTES = 4 * MAX_PLAYGROUND_CHARACTERS
@@ -47,18 +48,23 @@ def normalize_transcript(text: str, limit: int) -> str:
     return text
 
 
-class CheckRequestOrigin:
+class RequestPolicy:
     def __init__(self, app, settings: TransportSecuritySettings):
         self.app = app
         self.security = TransportSecurityMiddleware(settings)
 
     async def __call__(self, scope, receive, send):
+        async def send_no_store(message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+            await send(message)
+
         if scope["type"] == "http":
             rejection = await self.security.validate_request(HTTPConnection(scope))
             if rejection is not None:
-                await rejection(scope, receive, send)
+                await rejection(scope, receive, send_no_store)
                 return
-        await self.app(scope, receive, send)
+        await self.app(scope, receive, send_no_store)
 
 
 def create_app(
@@ -71,7 +77,7 @@ def create_app(
 ) -> Starlette:
     reference = ReferenceStore(data_dir)
     worker = SynthesisWorker(reference, render or ChatterboxSynthesizer("nano", "cpu"), capacity)
-    speech_jobs: dict[UUID, asyncio.Task[bytes]] = {}
+    speech_jobs: dict[UUID, asyncio.Future[bytes]] = {}
     hosts = [f"{host}:{port}" for host in ("127.0.0.1", "localhost", "[::1]")]
     if port == 80:
         hosts = ["127.0.0.1", "localhost", "[::1]"] + hosts
@@ -129,22 +135,22 @@ def create_app(
         text = await read_transcript(request)
         if isinstance(text, Response):
             return text
-        # Bound retained WAVs as well as in-flight requests on the synthesis worker.
+        try:
+            _, job = await worker.submit(text)
+        except SynthesisError as exc:
+            return audio_error(str(exc), 503)
+
+        # Bound completed results awaiting their first download.
         if len(speech_jobs) >= 2 * capacity:
-            finished_id = next((key for key, job in speech_jobs.items() if job.done()), None)
-            if finished_id is None:
-                return audio_error("The synthesis queue is full. Retry when a request finishes.", 503)
+            finished_id = next(key for key, existing in speech_jobs.items() if existing.done())
             del speech_jobs[finished_id]
 
         job_id = uuid4()
-        loop = asyncio.get_running_loop()
-        job = loop.create_task(worker.synthesize(text))
         speech_jobs[job_id] = job
 
-        def expire_result(finished: asyncio.Task[bytes]) -> None:
-            if not finished.cancelled():
-                finished.exception()  # Retrieve errors even if nobody polls this job.
-            loop.call_later(SPEECH_RESULT_TTL, speech_jobs.pop, job_id, None)
+        def expire_result(finished: asyncio.Future[bytes]) -> None:
+            if job_id in speech_jobs:
+                finished.get_loop().call_later(SPEECH_RESULT_TTL, speech_jobs.pop, job_id, None)
 
         job.add_done_callback(expire_result)
         return Response(
@@ -153,11 +159,14 @@ def create_app(
         )
 
     async def get_speech_job(request: Request) -> Response:
-        job = speech_jobs.get(request.path_params["job_id"])
+        job_id = request.path_params["job_id"]
+        job = speech_jobs.get(job_id)
         if job is None:
             return audio_error("This audio result is no longer available. Generate it again.", 404)
         if not job.done():
             return Response(status_code=202, headers=AUDIO_HEADERS)
+        if request.method == "GET":
+            del speech_jobs[job_id]
         try:
             wav = job.result()
         except SynthesisError as exc:
@@ -171,7 +180,6 @@ def create_app(
                 "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
                 "connect-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'",
                 "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "no-cache",
             },
         )
 
@@ -235,7 +243,7 @@ def create_app(
         ],
         lifespan=lifespan,
     )
-    app.add_middleware(CheckRequestOrigin, settings=security)
+    app.add_middleware(RequestPolicy, settings=security)
     return app
 
 

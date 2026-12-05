@@ -108,8 +108,7 @@ class ReferenceStore:
         self.active.unlink(missing_ok=True)
 
     @contextmanager
-    def snapshot(self):
-        data = self.read()
+    def snapshot(self, data: bytes):
         with TemporaryDirectory(dir=self.directory, prefix="synthesis-") as directory:
             path = Path(directory) / "reference.wav"
             path.write_bytes(data)

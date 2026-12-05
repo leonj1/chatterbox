@@ -4,16 +4,27 @@
   const feedback = document.querySelector('#playground-feedback');
   const audio = document.querySelector('#playground-audio');
   const maxCharacters = 5000;
+  let generating = false;
+  let currentReferenceVersion = referenceVersion;
 
-  function setGenerating(generating) {
+  function updateControls() {
     transcript.readOnly = generating;
-    generate.disabled = generating || !transcript.value.trim();
+    generate.disabled = generating || !canGenerateSpeech() || !transcript.value.trim();
     generate.textContent = generating ? 'Generating…' : 'Generate audio';
   }
 
   function report(text, isError = false) {
     feedback.textContent = text;
     feedback.dataset.error = isError;
+  }
+
+  function clearAudio() {
+    if (audio.hasAttribute('src')) {
+      URL.revokeObjectURL(audio.src);
+      audio.removeAttribute('src');
+      audio.load();
+      audio.hidden = true;
+    }
   }
 
   async function responseError(response) {
@@ -25,6 +36,7 @@
   async function requestAudio(text) {
     let response = await fetch('/speech/jobs', {
       method: 'POST',
+      cache: 'no-store',
       headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
       body: text,
       signal: AbortSignal.timeout(30000),
@@ -36,7 +48,7 @@
     }
     do {
       await new Promise(resolve => setTimeout(resolve, 1000));
-      response = await fetch(result, { signal: AbortSignal.timeout(60000) });
+      response = await fetch(result, { cache: 'no-store', signal: AbortSignal.timeout(60000) });
     } while (response.status === 202);
 
     if (!response.ok || !response.headers.get('content-type')?.startsWith('audio/wav')) {
@@ -46,8 +58,20 @@
   }
 
   transcript.disabled = false;
-  setGenerating(false);
-  transcript.addEventListener('input', () => setGenerating(false));
+  updateControls();
+  transcript.addEventListener('input', () => {
+    clearAudio();
+    report('');
+    updateControls();
+  });
+  document.addEventListener('referencechange', () => {
+    if (currentReferenceVersion !== referenceVersion) {
+      currentReferenceVersion = referenceVersion;
+      clearAudio();
+      report(generating ? 'Reference changed. Generate again when the current request finishes.' : '');
+    }
+    updateControls();
+  });
 
   generate.addEventListener('click', async () => {
     const text = transcript.value.trim();
@@ -58,24 +82,30 @@
       return;
     }
 
-    if (audio.hasAttribute('src')) {
-      URL.revokeObjectURL(audio.src);
-      audio.removeAttribute('src');
-      audio.load();
-      audio.hidden = true;
-    }
-    setGenerating(true);
+    clearAudio();
+    const requestReferenceVersion = referenceVersion;
+    generating = true;
+    updateControls();
     report(length > 300
       ? 'Generating audio… Long transcripts can take several minutes.'
       : 'Generating audio…');
     try {
-      audio.src = URL.createObjectURL(await requestAudio(text));
-      audio.hidden = false;
-      report('Audio ready to play.');
+      const wav = await requestAudio(text);
+      if (requestReferenceVersion === referenceVersion) {
+        audio.src = URL.createObjectURL(wav);
+        audio.hidden = false;
+        report('Audio ready to play.');
+      }
     } catch (error) {
-      report(error.message || 'Could not generate audio. Try again.', true);
+      if (requestReferenceVersion === referenceVersion) {
+        report(error.message || 'Could not generate audio. Try again.', true);
+      }
     } finally {
-      setGenerating(false);
+      generating = false;
+      if (requestReferenceVersion !== referenceVersion) {
+        report('Reference changed. Generate audio again.');
+      }
+      updateControls();
     }
   });
 }

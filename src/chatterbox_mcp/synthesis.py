@@ -3,7 +3,7 @@ import logging
 import re
 import wave
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 
@@ -44,12 +44,7 @@ class SynthesisWorker:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="chatterbox")
 
     async def synthesize(self, text: str) -> bytes:
-        if self.pending >= self.capacity:
-            raise SynthesisError("The synthesis queue is full. Retry when a request finishes.")
-        self.pending += 1
-        job = self.executor.submit(self._render, text)
-        future = asyncio.wrap_future(job)
-        future.add_done_callback(self._finished)
+        job, future = await self.submit(text)
         try:
             return await asyncio.shield(future)
         except asyncio.CancelledError:
@@ -57,14 +52,37 @@ class SynthesisWorker:
             job.cancel()
             raise
 
+    async def submit(self, text: str) -> tuple[Future[bytes], asyncio.Future[bytes]]:
+        if self.pending >= self.capacity:
+            raise SynthesisError("The synthesis queue is full. Retry when a request finishes.")
+        self.pending += 1
+        try:
+            reference = await asyncio.to_thread(self._read_reference)
+            job = self.executor.submit(self._render, text, reference)
+        except BaseException:
+            self.pending -= 1
+            raise
+        future = asyncio.wrap_future(job)
+        future.add_done_callback(self._finished)
+        return job, future
+
     def _finished(self, future: asyncio.Future) -> None:
         self.pending -= 1
         if not future.cancelled():
             future.exception()  # Retrieve errors even if the client disconnected.
 
-    def _render(self, text: str) -> bytes:
+    def _read_reference(self) -> bytes:
         try:
-            with self.reference.snapshot() as path:
+            return self.reference.read()
+        except FileNotFoundError as exc:
+            raise SynthesisError("Upload a reference recording on the landing page (/) before synthesizing.") from exc
+        except OSError as exc:
+            logger.error("Reference storage failed (%s)", type(exc).__name__)
+            raise SynthesisError("Could not read the reference recording. Check the service data directory.") from exc
+
+    def _render(self, text: str, reference: bytes) -> bytes:
+        try:
+            with self.reference.snapshot(reference) as path:
                 try:
                     return self.render(text, path)
                 except Exception as exc:
@@ -72,8 +90,6 @@ class SynthesisWorker:
                     raise SynthesisError(
                         "Speech synthesis failed. Check the model cache, device, and reference audio, then retry."
                     ) from exc
-        except FileNotFoundError as exc:
-            raise SynthesisError("Upload a reference recording on the landing page (/) before synthesizing.") from exc
         except OSError as exc:
             logger.error("Reference storage failed (%s)", type(exc).__name__)
             raise SynthesisError("Could not read the reference recording. Check the service data directory.") from exc
@@ -96,15 +112,18 @@ class ChatterboxSynthesizer:
             self.model = ChatterboxTurboTTS.from_pretrained(self.device, nano=self.nano)
 
         output = BytesIO()
-        with torch.inference_mode(), wave.open(output, "wb") as audio:
-            audio.setnchannels(1)
-            audio.setsampwidth(2)
-            audio.setframerate(self.model.sr)
-            self.model.prepare_conditionals(str(reference))
-            for chunk in transcript_chunks(text):
-                samples = self.model.generate(chunk)
-                if not samples.numel() or not torch.isfinite(samples).all():
-                    raise ValueError("The model did not produce a valid waveform.")
-                pcm = samples.detach().clamp(-1.0, 1.0).mul(32767).round().to(torch.int16)
-                audio.writeframesraw(pcm.cpu().numpy().astype("<i2", copy=False).tobytes())
+        try:
+            with torch.inference_mode(), wave.open(output, "wb") as audio:
+                audio.setnchannels(1)
+                audio.setsampwidth(2)
+                audio.setframerate(self.model.sr)
+                self.model.prepare_conditionals(str(reference))
+                for chunk in transcript_chunks(text):
+                    samples = self.model.generate(chunk)
+                    if not samples.numel() or not torch.isfinite(samples).all():
+                        raise ValueError("The model did not produce a valid waveform.")
+                    pcm = samples.detach().clamp(-1.0, 1.0).mul(32767).round().to(torch.int16)
+                    audio.writeframesraw(pcm.cpu().numpy().astype("<i2", copy=False).tobytes())
+        finally:
+            self.model.conds = None
         return output.getvalue()

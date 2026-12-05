@@ -99,6 +99,11 @@ def check_no_calls(context):
     assert not context.renderer.started.is_set()
 
 
+@then('the renderer has been called {count:d} times')
+def check_call_count(context, count):
+    assert len(context.renderer.calls) == count
+
+
 @given('the renderer is unavailable')
 def fail_renderer(context):
     context.renderer.fail = True
@@ -142,6 +147,7 @@ def check_page(context):
 @then('the Playground shows a text box, a Generate audio button, and an audio player')
 def check_playground(context):
     assert context.response.status_code == 200
+    assert context.response.headers["cache-control"] == "no-store"
     assert '<textarea id="transcript"' in context.response.text
     assert 'Enter up to 5,000 characters' in context.response.text
     assert 'id="generate" type="button"' in context.response.text
@@ -167,9 +173,20 @@ def pause_playground_renderer(context):
     context.renderer.block = True
 
 
+@given('the synthesis queue accepts two requests')
+def expand_queue(context):
+    context.service.capacity = 2
+    restart_service(context)
+
+
 @when('the browser starts a speech job with a {length:d}-character transcript')
-def start_speech_job(context, length):
-    context.transcript = "𝄞" * length  # Four UTF-8 bytes per character.
+def start_long_speech_job(context, length):
+    start_speech_job(context, "𝄞" * length)  # Four UTF-8 bytes per character.
+
+
+@when('the browser starts a speech job with the transcript "{text}"')
+def start_speech_job(context, text):
+    context.transcript = text
     response = context.service.http.post(
         "/speech/jobs", content=context.transcript.encode("utf-8"),
         headers={"Content-Type": "text/plain; charset=UTF-8", "Origin": context.service.url},
@@ -191,9 +208,19 @@ def resume_playground_renderer(context):
 
 @then('the speech job ends with HTTP {status:d}')
 def check_speech_job_result(context, status):
+    wait_for_speech_job(context, status, "GET")
+
+
+@then('a HEAD request can check that the speech job is ready')
+def check_speech_job_head(context):
+    wait_for_speech_job(context, 200, "HEAD")
+    assert not context.response.content
+
+
+def wait_for_speech_job(context, status, method):
     deadline = monotonic() + 5
     while monotonic() < deadline:
-        context.response = context.service.http.get(context.result_path)
+        context.response = context.service.http.request(method, context.result_path)
         if context.response.status_code != 202:
             check_status(context, status)
             return
@@ -205,6 +232,13 @@ def check_speech_job_result(context, status):
 def check_speech_job_audio(context):
     check_speech_job_result(context, 200)
     check_playground_audio(context)
+
+
+@then('the speech job result cannot be fetched again')
+def check_delivered_result(context):
+    response = context.service.http.get(context.result_path)
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
 
 
 @then('the renderer received the full transcript and the {name} recording')
