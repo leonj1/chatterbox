@@ -9,6 +9,7 @@ const maxBytes = 10 * 1024 * 1024;
 const uploadTypes = new Map([['wav', 'audio/wav'], ['m4a', 'audio/mp4']]);
 let previewUrl;
 let referenceVersion = 0;
+let updatingReference = false;
 
 document.querySelector('#endpoint').textContent = new URL('/mcp', location.href).href;
 
@@ -33,14 +34,11 @@ function message(text, isError = false) {
 }
 
 function setBusy(busy) {
+  updatingReference = busy;
   recording.disabled = busy;
   save.disabled = busy || recording.files.length === 0;
   remove.disabled = busy;
   document.dispatchEvent(new Event('referencechange'));
-}
-
-function canGenerateSpeech() {
-  return Boolean(previewUrl) && !recording.disabled && recording.files.length === 0;
 }
 
 function referenceChanged() {
@@ -49,7 +47,10 @@ function referenceChanged() {
 }
 
 async function refreshPreview() {
-  const response = await fetch(referencePath, { cache: 'no-store' });
+  const response = await fetch(referencePath, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15000),
+  });
   if (response.status === 404) {
     showPreview();
   } else if (response.ok) {
@@ -60,21 +61,23 @@ async function refreshPreview() {
 }
 
 recording.addEventListener('change', () => {
-  message(recording.files.length ? 'Upload the selected recording before generating audio.' : '');
+  message(recording.files.length
+    ? 'Upload the selected recording now or select Generate audio to use it.'
+    : '');
   setBusy(false);
 });
 
-save.addEventListener('click', async () => {
+async function uploadRecording() {
   const file = recording.files[0];
-  if (!file) return;
+  if (!file) return false;
   const mediaType = uploadTypes.get(file.name.toLowerCase().split('.').pop());
   if (!mediaType) {
     message('Choose a WAV or M4A file.', true);
-    return;
+    return false;
   }
   if (file.size > maxBytes) {
     message('Choose a WAV or M4A file of 10 MiB or less.', true);
-    return;
+    return false;
   }
   const replaced = Boolean(previewUrl);
   setBusy(true);
@@ -95,12 +98,16 @@ save.addEventListener('click', async () => {
       showPreview();
       activeState.textContent = 'Could not load the saved recording. Reload the page to try again.';
     }
+    return true;
   } catch (error) {
     message(error.message || 'Upload failed. Try again.', true);
+    return false;
   } finally {
     setBusy(false);
   }
-});
+}
+
+save.addEventListener('click', uploadRecording);
 
 remove.addEventListener('click', async () => {
   setBusy(true);
@@ -120,7 +127,6 @@ remove.addEventListener('click', async () => {
   }
 });
 
-setBusy(true);
 refreshPreview().catch(() => {
   activeState.textContent = 'Could not load the active recording. Reload the page to try again.';
 }).finally(() => setBusy(false));

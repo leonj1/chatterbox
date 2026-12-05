@@ -9,10 +9,11 @@
   let currentReferenceVersion = referenceVersion;
 
   function updateControls() {
-    transcript.readOnly = generating;
-    generate.disabled = generating || !canGenerateSpeech() || !transcript.value.trim();
+    const busy = generating || updatingReference;
+    transcript.readOnly = busy;
+    generate.disabled = busy || !transcript.value.trim();
     generate.textContent = generating ? 'Generating…' : 'Generate audio';
-    clear.disabled = generating || !transcript.value;
+    clear.disabled = busy || !transcript.value;
   }
 
   function report(text, isError = false) {
@@ -92,6 +93,14 @@
     }
 
     clearAudio();
+    if (recording.files.length) {
+      report('Uploading the selected recording…');
+      if (!await uploadRecording()) {
+        report('Could not use the selected recording. See the upload message above.', true);
+        return;
+      }
+    }
+
     const requestReferenceVersion = referenceVersion;
     generating = true;
     updateControls();
