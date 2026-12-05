@@ -15,7 +15,7 @@ SENTENCE_BREAK = re.compile(r"""[.!?]["'”’)]*(?=\s)|(?=\n)""")
 
 
 def transcript_chunks(text: str) -> Iterator[str]:
-    # Nano and Turbo cap how much speech they generate in a single model call.
+    # Bound each model call, including long transcripts without punctuation.
     while len(text) > MODEL_CHUNK_CHARACTERS:
         window = text[:MODEL_CHUNK_CHARACTERS + 1]
         sentence_end = max(
@@ -126,4 +126,37 @@ class ChatterboxSynthesizer:
                     audio.writeframesraw(pcm.cpu().numpy().astype("<i2", copy=False).tobytes())
         finally:
             self.model.conds = None
+        return output.getvalue()
+
+
+class OmniVoiceSynthesizer:
+    def __init__(self, device: str):
+        self.device = device
+        self.model = None
+
+    def __call__(self, text: str, reference: Path) -> bytes:
+        import numpy as np
+        import soundfile as sf
+        import torch
+        from omnivoice import OmniVoice
+
+        if self.model is None:
+            self.model = OmniVoice.from_pretrained(
+                "k2-fsa/OmniVoice",
+                device_map=self.device,
+                dtype=torch.float32 if self.device == "cpu" else torch.float16,
+                load_asr=True,
+            )
+
+        output = BytesIO()
+        with torch.inference_mode(), sf.SoundFile(
+            output, mode="w", samplerate=self.model.sampling_rate, channels=1,
+            format="WAV", subtype="PCM_16",
+        ) as audio:
+            prompt = self.model.create_voice_clone_prompt(str(reference))
+            for chunk in transcript_chunks(text):
+                samples, = self.model.generate(text=chunk, voice_clone_prompt=prompt)
+                if not samples.size or not np.isfinite(samples).all():
+                    raise ValueError("The model did not produce a valid waveform.")
+                audio.write(samples)
         return output.getvalue()

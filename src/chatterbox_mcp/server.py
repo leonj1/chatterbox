@@ -4,6 +4,7 @@ import base64
 import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -30,7 +31,7 @@ from .reference import (
     ReferenceStore,
     ReferenceTooLarge,
 )
-from .synthesis import ChatterboxSynthesizer, SynthesisError, SynthesisWorker
+from .synthesis import ChatterboxSynthesizer, OmniVoiceSynthesizer, SynthesisError, SynthesisWorker
 
 WEB_ROOT = Path(__file__).with_name("web")
 AUDIO_HEADERS = {"X-Content-Type-Options": "nosniff"}
@@ -270,12 +271,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--data-dir", type=Path, default=Path(".chatterbox-mcp"))
     parser.add_argument("--initial-reference", type=Path, help="Load this WAV or M4A if no recording is saved")
-    parser.add_argument("--model", choices=["nano", "turbo"], default="nano")
+    parser.add_argument("--model", choices=["nano", "turbo", "omnivoice"], default="nano")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--origin", type=http_origin, action="append", default=[], help="Allow this reverse proxy origin")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
+    if args.model == "omnivoice" and find_spec("omnivoice") is None:
+        parser.error("Install OmniVoice support with pip install -e '.[mcp,omnivoice]'.")
 
     try:
         reference = ReferenceStore(args.data_dir)
@@ -286,11 +289,15 @@ def main() -> None:
     except (OSError, InvalidReference) as exc:
         parser.error(str(exc))
 
+    if args.model == "omnivoice":
+        render = OmniVoiceSynthesizer(args.device)
+    else:
+        render = ChatterboxSynthesizer(args.model, args.device)
     app = create_app(
         args.data_dir,
         port=args.port,
         allowed_origins=tuple(args.origin),
-        render=ChatterboxSynthesizer(args.model, args.device),
+        render=render,
     )
     uvicorn.run(app, host=args.host, port=args.port, workers=1, access_log=False)
 

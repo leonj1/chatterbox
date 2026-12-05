@@ -85,9 +85,18 @@ The page plays, replaces, and removes the recording. By default the service save
 
 To try the active voice on the landing page, upload your recording, enter up to 5,000 characters of English text in **Playground**, select **Generate audio**, then play the result. Long transcripts can take several minutes on CPU. Each request captures the active recording when the server accepts it and computes fresh audio. The server holds a completed Playground result in memory for one download, for up to five minutes. Replacing or removing the recording clears the generated player.
 
-Connect your MCP client to `http://127.0.0.1:8000/mcp` over Streamable HTTP. Call `synthesize_speech` with `{"text": "This is a sample transcript."}`. Text must contain 1–300 characters after trimming. The tool returns one `audio/wav` block with base64-encoded 16-bit PCM audio. Chatterbox keeps the model’s watermark in the generated waveform. Client support determines whether the audio plays inline or needs to be saved to a file.
+Connect your MCP client to `http://127.0.0.1:8000/mcp` over Streamable HTTP. Call `synthesize_speech` with `{"text": "This is a sample transcript."}`. Text must contain 1–300 characters after trimming. The tool returns one `audio/wav` block with base64-encoded 16-bit PCM audio. When using Nano or Turbo, the service preserves Chatterbox's watermark. Client support determines whether the audio plays inline or needs to be saved to a file.
 
 The first synthesis loads English Chatterbox Nano on CPU and downloads weights if needed. To download the weights before starting the server, run `python -c 'from chatterbox.tts_turbo import ChatterboxTurboTTS; ChatterboxTurboTTS.from_pretrained("cpu", nano=True)'`. After the download, `HF_HUB_OFFLINE=1` uses the cached weights. Select alternate runtime settings with `--model turbo` or `--device cuda`. The single inference worker accepts up to four unfinished requests, including the active request.
+
+To use [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice), the [default voice-cloning engine in VoiceStudio](https://github.com/leonj1/VoiceStudio/blob/main/docs/engines/omnivoice.md), install the optional dependency and select it for both Playground and MCP.
+
+```sh
+pip install -e '.[mcp,omnivoice]'
+chatterbox-mcp --model omnivoice
+```
+
+OmniVoice uses Whisper Large v3 Turbo to transcribe the reference locally on each request. Set `HF_HOME` if you want to control where the two models' weights are stored. To fetch the weights before the first request, run `hf download k2-fsa/OmniVoice` and `hf download openai/whisper-large-v3-turbo`. Only model weights are reused across requests. On CPU, expect longer generation times than with Nano.
 
 For remote use, put the service behind an authenticated HTTPS reverse proxy, keeping the service on loopback. Preserve the external `Host` header and pass the exact public origin to `chatterbox-mcp --origin https://voice.example.com`. Configure the MCP client to authenticate to the proxy. Keep the service data directory private and avoid logging request bodies at the proxy.
 
