@@ -36,6 +36,7 @@ audio { display: block; width: 100%; margin: 1rem 0; }
 #feedback { min-height: 1.6em; margin: .65rem 0 1.25rem; }
 [role="status"][data-error="true"] { color: #ffc2b5; }
 .playground { margin-bottom: 1.5rem; }
+.playground-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
 #transcript-guide { font-size: .85rem; }
 #playground-feedback:empty { margin: 0; }
 #playground-audio { margin-bottom: 0; }

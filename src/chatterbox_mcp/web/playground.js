@@ -1,6 +1,7 @@
 {
   const transcript = document.querySelector('#transcript');
   const generate = document.querySelector('#generate');
+  const clear = document.querySelector('#clear');
   const feedback = document.querySelector('#playground-feedback');
   const audio = document.querySelector('#playground-audio');
   const maxCharacters = 5000;
@@ -11,6 +12,7 @@
     transcript.readOnly = generating;
     generate.disabled = generating || !canGenerateSpeech() || !transcript.value.trim();
     generate.textContent = generating ? 'Generating…' : 'Generate audio';
+    clear.disabled = generating || !transcript.value;
   }
 
   function report(text, isError = false) {
@@ -57,12 +59,19 @@
     return response.blob();
   }
 
-  transcript.disabled = false;
-  updateControls();
-  transcript.addEventListener('input', () => {
+  function transcriptChanged() {
     clearAudio();
     report('');
     updateControls();
+  }
+
+  transcript.disabled = false;
+  updateControls();
+  transcript.addEventListener('input', transcriptChanged);
+  clear.addEventListener('click', () => {
+    transcript.value = '';
+    transcript.focus();
+    transcriptChanged();
   });
   document.addEventListener('referencechange', () => {
     if (currentReferenceVersion !== referenceVersion) {

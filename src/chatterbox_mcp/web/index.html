@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Chatterbox · Reference voice</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=2">
   <script src="/static/voice.js?v=2" defer></script>
-  <script src="/static/playground.js?v=2" defer></script>
+  <script src="/static/playground.js?v=3" defer></script>
 </head>
 <body>
   <main>
@@ -40,9 +40,12 @@
       <h2 id="playground-title">Playground</h2>
       <div class="playground-input">
         <label for="transcript">Text to speak</label>
-        <textarea id="transcript" rows="3" aria-describedby="transcript-guide" required disabled></textarea>
+        <textarea id="transcript" rows="3" aria-describedby="transcript-guide" required disabled>On Thursday, I took the train to the village. The air smelled fresh after the rain, and children splashed in puddles by the bridge. A bright blue boat drifted past the shore. We bought ripe peaches and warm bread, then watched the sun sink behind the quiet hills.</textarea>
         <p id="transcript-guide">Enter up to 5,000 characters of English text. Generate audio uses the active recording above.</p>
-        <button id="generate" type="button" disabled>Generate audio</button>
+        <div class="playground-actions">
+          <button id="generate" type="button" disabled>Generate audio</button>
+          <button id="clear" type="button" class="secondary" disabled>Clear</button>
+        </div>
       </div>
       <p id="playground-feedback" role="status"></p>
       <audio id="playground-audio" aria-label="Generated speech" controls hidden></audio>
