@@ -64,7 +64,11 @@ def check_audio(context):
     assert len(result.content) == 1
     audio = result.content[0]
     assert isinstance(audio, AudioContent) and audio.mimeType == "audio/wav", audio
-    with wave.open(BytesIO(base64.b64decode(audio.data, validate=True)), "rb") as wav:
+    check_pcm_wav(base64.b64decode(audio.data, validate=True))
+
+
+def check_pcm_wav(data):
+    with wave.open(BytesIO(data), "rb") as wav:
         assert wav.getframerate() == 24_000
         assert wav.getnchannels() == 1 and wav.getsampwidth() == 2
         assert wav.getnframes() > 0
@@ -130,6 +134,40 @@ def check_page(context):
     assert 'type="file"' in context.response.text
     assert 'accept=".wav,audio/wav"' in context.response.text
     assert '<audio id="preview"' in context.response.text
+
+
+@then('the Playground shows a text box, a Generate audio button, and an audio player')
+def check_playground(context):
+    assert context.response.status_code == 200
+    assert '<textarea id="transcript"' in context.response.text
+    assert '>Generate audio</button>' in context.response.text
+    assert '<audio id="playground-audio" aria-label="Generated speech" controls' in context.response.text
+
+
+@when('the Playground submits the transcript "{text}"')
+def submit_playground(context, text):
+    context.response = context.service.http.post(
+        "/speech", content=text.encode("utf-8"),
+        headers={"Content-Type": "text/plain; charset=UTF-8", "Origin": context.service.url},
+    )
+
+
+@when('the Playground submits a 301-character transcript')
+def submit_long_playground_transcript(context):
+    submit_playground(context, "x" * 301)
+
+
+@then('the Playground receives playable PCM WAV audio')
+def check_playground_audio(context):
+    assert context.response.status_code == 200, context.response.text
+    assert context.response.headers["content-type"] == "audio/wav"
+    assert context.response.headers["cache-control"] == "no-store"
+    check_pcm_wav(context.response.content)
+
+
+@then('the Playground error mentions "{message}"')
+def check_playground_error(context, message):
+    assert message in context.response.text
 
 
 @then('the browser can retrieve the {name} recording for playback')

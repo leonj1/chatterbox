@@ -6,13 +6,14 @@
   <title>Chatterbox · Reference voice</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/voice.js" defer></script>
+  <script src="/static/playground.js" defer></script>
 </head>
 <body>
   <main>
     <header>
       <p class="brand">Chatterbox</p>
       <h1>Reference voice</h1>
-      <p>Upload a recording to set the voice Chatterbox uses for new MCP speech requests.</p>
+      <p>Upload a recording to set the voice Chatterbox uses in the Playground and for MCP requests.</p>
     </header>
 
     <div class="voice-controls">
@@ -35,12 +36,24 @@
     </div>
     <p id="feedback" role="status" aria-live="polite"></p>
 
+    <section class="playground" aria-labelledby="playground-title">
+      <h2 id="playground-title">Playground</h2>
+      <form id="playground-form">
+        <label for="transcript">Text to speak</label>
+        <textarea id="transcript" rows="3" aria-describedby="transcript-guide" required disabled></textarea>
+        <p id="transcript-guide">Enter up to 300 characters of English text.</p>
+        <button id="generate" type="submit" disabled>Generate audio</button>
+      </form>
+      <p id="playground-feedback" role="status"></p>
+      <audio id="playground-audio" aria-label="Generated speech" controls hidden></audio>
+    </section>
+
     <section class="connection" aria-labelledby="connection-title">
       <h2 id="connection-title">MCP connection</h2>
       <p>Connect your MCP client over Streamable HTTP. Call <code>synthesize_speech</code> with the transcript in <code>text</code> to receive a WAV.</p>
       <code id="endpoint">/mcp</code>
     </section>
-    <noscript>Enable JavaScript to upload and manage the reference recording.</noscript>
+    <noscript>Enable JavaScript to manage the reference recording and use the Playground.</noscript>
   </main>
 </body>
 </html>

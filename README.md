@@ -81,11 +81,13 @@ chatterbox-mcp
 
 Open `http://127.0.0.1:8000/` and upload a 6–30 second mono or stereo PCM WAV file at 8–96 kHz and up to 10 MiB. About 10 seconds of clear speech works well. Use a voice you have permission to use. The page plays, replaces, and removes the recording. By default the service saves one active WAV in `.chatterbox-mcp/`. Use `--data-dir` to change the location, or `--initial-reference voice.wav` to seed an empty data directory at startup.
 
+To try the active voice on the landing page, enter a transcript in **Playground**, select **Generate audio**, then play the result.
+
 Connect your MCP client to `http://127.0.0.1:8000/mcp` over Streamable HTTP. Call `synthesize_speech` with `{"text": "This is a sample transcript."}`. Text must contain 1–300 characters after trimming. The tool returns one `audio/wav` block with base64-encoded 16-bit PCM audio. Chatterbox keeps the model’s watermark in the generated waveform. Client support determines whether the audio plays inline or needs to be saved to a file.
 
 The first synthesis loads English Chatterbox Nano on CPU and downloads weights if needed. To download the weights before starting the server, run `python -c 'from chatterbox.tts_turbo import ChatterboxTurboTTS; ChatterboxTurboTTS.from_pretrained("cpu", nano=True)'`. After the download, `HF_HUB_OFFLINE=1` uses the cached weights. Select alternate runtime settings with `--model turbo` or `--device cuda`. The single inference worker accepts up to four unfinished requests, including the active request.
 
-For remote use, put both `/` and `/mcp` behind an authenticated HTTPS reverse proxy, keeping the service on loopback. Preserve the external `Host` header and pass the exact public origin to `chatterbox-mcp --origin https://voice.example.com`. Configure the MCP client to authenticate to the proxy. Keep the service data directory private and avoid logging request bodies at the proxy.
+For remote use, put the service behind an authenticated HTTPS reverse proxy, keeping the service on loopback. Preserve the external `Host` header and pass the exact public origin to `chatterbox-mcp --origin https://voice.example.com`. Configure the MCP client to authenticate to the proxy. Keep the service data directory private and avoid logging request bodies at the proxy.
 
 Run the Gherkin acceptance tests with a deterministic renderer.
 

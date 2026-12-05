@@ -22,8 +22,16 @@ from .reference import MAX_REFERENCE_BYTES, InvalidReference, ReferenceStore, Re
 from .synthesis import ChatterboxSynthesizer, SynthesisError, SynthesisWorker
 
 WEB_ROOT = Path(__file__).with_name("web")
-REFERENCE_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+AUDIO_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+MAX_TRANSCRIPT_BYTES = 4096
 logger = logging.getLogger(__name__)
+
+
+def normalize_transcript(text: str) -> str:
+    text = text.strip()
+    if not 1 <= len(text) <= 300:
+        raise ValueError("Pass a transcript with 1–300 characters after trimming whitespace.")
+    return text
 
 
 class CheckRequestOrigin:
@@ -70,14 +78,33 @@ def create_app(
     @mcp.tool(structured_output=False)
     async def synthesize_speech(text: str) -> AudioContent:
         """Speak an English transcript of 1–300 characters using the active reference recording."""
-        text = text.strip()
-        if not 1 <= len(text) <= 300:
-            raise ToolError("Pass a transcript with 1–300 characters after trimming whitespace.")
+        try:
+            wav = await worker.synthesize(normalize_transcript(text))
+        except (ValueError, SynthesisError) as exc:
+            raise ToolError(str(exc)) from exc
+        return AudioContent(type="audio", mimeType="audio/wav", data=base64.b64encode(wav).decode("ascii"))
+
+    async def generate_speech(request: Request) -> Response:
+        media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if media_type != "text/plain":
+            return audio_error("Send the transcript as UTF-8 plain text.", 415)
+
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_TRANSCRIPT_BYTES:
+                return audio_error("The transcript request is too large.", 413)
+            body.extend(chunk)
+        try:
+            text = normalize_transcript(body.decode("utf-8"))
+        except UnicodeDecodeError:
+            return audio_error("Send the transcript as UTF-8 plain text.", 422)
+        except ValueError as exc:
+            return audio_error(str(exc), 422)
         try:
             wav = await worker.synthesize(text)
         except SynthesisError as exc:
-            raise ToolError(str(exc)) from exc
-        return AudioContent(type="audio", mimeType="audio/wav", data=base64.b64encode(wav).decode("ascii"))
+            return audio_error(str(exc), 503)
+        return Response(wav, media_type="audio/wav", headers=AUDIO_HEADERS)
 
     async def landing_page(request: Request) -> Response:
         return FileResponse(
@@ -94,14 +121,14 @@ def create_app(
         try:
             if request.method in ("GET", "HEAD"):
                 wav = await to_thread.run_sync(reference.read)
-                return Response(wav, media_type="audio/wav", headers=REFERENCE_HEADERS)
+                return Response(wav, media_type="audio/wav", headers=AUDIO_HEADERS)
 
             if request.method == "DELETE":
                 await to_thread.run_sync(reference.remove)
-                return Response(status_code=204, headers=REFERENCE_HEADERS)
+                return Response(status_code=204, headers=AUDIO_HEADERS)
 
             if request.headers.get("content-type", "").lower() != "audio/wav":
-                return reference_error("Send the WAV file with Content-Type audio/wav.", 415)
+                return audio_error("Send the WAV file with Content-Type audio/wav.", 415)
 
             body = bytearray()
             async for chunk in request.stream():
@@ -109,18 +136,18 @@ def create_app(
                     raise ReferenceTooLarge()
                 body.extend(chunk)
             await to_thread.run_sync(reference.replace, body)
-            return Response(status_code=204, headers=REFERENCE_HEADERS)
+            return Response(status_code=204, headers=AUDIO_HEADERS)
         except FileNotFoundError:
             if request.method in ("GET", "HEAD"):
-                return reference_error("No reference recording is active.", 404)
-            return reference_error("Reference storage is unavailable. Check the service data directory.", 500)
+                return audio_error("No reference recording is active.", 404)
+            return audio_error("Reference storage is unavailable. Check the service data directory.", 500)
         except ReferenceTooLarge as exc:
-            return reference_error(str(exc), 413)
+            return audio_error(str(exc), 413)
         except InvalidReference as exc:
-            return reference_error(str(exc), 422)
+            return audio_error(str(exc), 422)
         except OSError as exc:
             logger.error("Reference storage failed (%s)", type(exc).__name__)
-            return reference_error("Reference storage is unavailable. Check the service data directory.", 500)
+            return audio_error("Reference storage is unavailable. Check the service data directory.", 500)
 
     mcp_app = mcp.streamable_http_app()
 
@@ -136,6 +163,7 @@ def create_app(
         routes=[
             Route("/", landing_page),
             Route("/reference", manage_reference, methods=["GET", "PUT", "DELETE"]),
+            Route("/speech", generate_speech, methods=["POST"]),
             Mount("/static", app=StaticFiles(directory=WEB_ROOT)),
             Mount("/", app=mcp_app),
         ],
@@ -145,8 +173,8 @@ def create_app(
     return app
 
 
-def reference_error(message: str, status: int) -> Response:
-    return PlainTextResponse(message, status_code=status, headers=REFERENCE_HEADERS)
+def audio_error(message: str, status: int) -> Response:
+    return PlainTextResponse(message, status_code=status, headers=AUDIO_HEADERS)
 
 
 def http_origin(value: str) -> str:
