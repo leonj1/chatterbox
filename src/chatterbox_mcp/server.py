@@ -1,10 +1,12 @@
 import argparse
+import asyncio
 import base64
 import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
 import uvicorn
 from anyio import to_thread
@@ -23,14 +25,17 @@ from .synthesis import ChatterboxSynthesizer, SynthesisError, SynthesisWorker
 
 WEB_ROOT = Path(__file__).with_name("web")
 AUDIO_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
-MAX_TRANSCRIPT_BYTES = 4096
+MAX_MCP_CHARACTERS = 300
+MAX_PLAYGROUND_CHARACTERS = 5_000
+MAX_TRANSCRIPT_BYTES = 4 * MAX_PLAYGROUND_CHARACTERS
+SPEECH_RESULT_TTL = 300
 logger = logging.getLogger(__name__)
 
 
-def normalize_transcript(text: str) -> str:
+def normalize_transcript(text: str, limit: int) -> str:
     text = text.strip()
-    if not 1 <= len(text) <= 300:
-        raise ValueError("Pass a transcript with 1–300 characters after trimming whitespace.")
+    if not 1 <= len(text) <= limit:
+        raise ValueError(f"Pass a transcript with 1–{limit:,} characters after trimming whitespace.")
     return text
 
 
@@ -58,6 +63,7 @@ def create_app(
 ) -> Starlette:
     reference = ReferenceStore(data_dir)
     worker = SynthesisWorker(reference, render or ChatterboxSynthesizer("nano", "cpu"), capacity)
+    speech_jobs: dict[UUID, asyncio.Task[bytes]] = {}
     hosts = [f"{host}:{port}" for host in ("127.0.0.1", "localhost", "[::1]")]
     if port == 80:
         hosts = ["127.0.0.1", "localhost", "[::1]"] + hosts
@@ -79,12 +85,12 @@ def create_app(
     async def synthesize_speech(text: str) -> AudioContent:
         """Speak an English transcript of 1–300 characters using the active reference recording."""
         try:
-            wav = await worker.synthesize(normalize_transcript(text))
+            wav = await worker.synthesize(normalize_transcript(text, MAX_MCP_CHARACTERS))
         except (ValueError, SynthesisError) as exc:
             raise ToolError(str(exc)) from exc
         return AudioContent(type="audio", mimeType="audio/wav", data=base64.b64encode(wav).decode("ascii"))
 
-    async def generate_speech(request: Request) -> Response:
+    async def read_transcript(request: Request) -> str | Response:
         media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if media_type != "text/plain":
             return audio_error("Send the transcript as UTF-8 plain text.", 415)
@@ -95,13 +101,57 @@ def create_app(
                 return audio_error("The transcript request is too large.", 413)
             body.extend(chunk)
         try:
-            text = normalize_transcript(body.decode("utf-8"))
+            return normalize_transcript(body.decode("utf-8"), MAX_PLAYGROUND_CHARACTERS)
         except UnicodeDecodeError:
             return audio_error("Send the transcript as UTF-8 plain text.", 422)
         except ValueError as exc:
             return audio_error(str(exc), 422)
+
+    async def generate_speech(request: Request) -> Response:
+        text = await read_transcript(request)
+        if isinstance(text, Response):
+            return text
         try:
             wav = await worker.synthesize(text)
+        except SynthesisError as exc:
+            return audio_error(str(exc), 503)
+        return Response(wav, media_type="audio/wav", headers=AUDIO_HEADERS)
+
+    async def start_speech_job(request: Request) -> Response:
+        text = await read_transcript(request)
+        if isinstance(text, Response):
+            return text
+        # Bound retained WAVs as well as in-flight requests on the synthesis worker.
+        if len(speech_jobs) >= 2 * capacity:
+            finished_id = next((key for key, job in speech_jobs.items() if job.done()), None)
+            if finished_id is None:
+                return audio_error("The synthesis queue is full. Retry when a request finishes.", 503)
+            del speech_jobs[finished_id]
+
+        job_id = uuid4()
+        loop = asyncio.get_running_loop()
+        job = loop.create_task(worker.synthesize(text))
+        speech_jobs[job_id] = job
+
+        def expire_result(finished: asyncio.Task[bytes]) -> None:
+            if not finished.cancelled():
+                finished.exception()  # Retrieve errors even if nobody polls this job.
+            loop.call_later(SPEECH_RESULT_TTL, speech_jobs.pop, job_id, None)
+
+        job.add_done_callback(expire_result)
+        return Response(
+            status_code=202,
+            headers={**AUDIO_HEADERS, "Location": f"/speech/jobs/{job_id}"},
+        )
+
+    async def get_speech_job(request: Request) -> Response:
+        job = speech_jobs.get(request.path_params["job_id"])
+        if job is None:
+            return audio_error("This audio result is no longer available. Generate it again.", 404)
+        if not job.done():
+            return Response(status_code=202, headers=AUDIO_HEADERS)
+        try:
+            wav = job.result()
         except SynthesisError as exc:
             return audio_error(str(exc), 503)
         return Response(wav, media_type="audio/wav", headers=AUDIO_HEADERS)
@@ -157,6 +207,9 @@ def create_app(
             async with mcp.session_manager.run():
                 yield
         finally:
+            for job in speech_jobs.values():
+                job.cancel()
+            await asyncio.gather(*speech_jobs.values(), return_exceptions=True)
             await to_thread.run_sync(worker.close)
 
     app = Starlette(
@@ -164,6 +217,8 @@ def create_app(
             Route("/", landing_page),
             Route("/reference", manage_reference, methods=["GET", "PUT", "DELETE"]),
             Route("/speech", generate_speech, methods=["POST"]),
+            Route("/speech/jobs", start_speech_job, methods=["POST"]),
+            Route("/speech/jobs/{job_id:uuid}", get_speech_job, methods=["GET"]),
             Mount("/static", app=StaticFiles(directory=WEB_ROOT)),
             Mount("/", app=mcp_app),
         ],

@@ -1,7 +1,8 @@
 import asyncio
 import logging
+import re
 import wave
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
@@ -9,6 +10,25 @@ from pathlib import Path
 from .reference import ReferenceStore
 
 logger = logging.getLogger(__name__)
+MODEL_CHUNK_CHARACTERS = 300
+SENTENCE_BREAK = re.compile(r"""[.!?]["'”’)]*(?=\s)|(?=\n)""")
+
+
+def transcript_chunks(text: str) -> Iterator[str]:
+    # Nano and Turbo cap how much speech they generate in a single model call.
+    while len(text) > MODEL_CHUNK_CHARACTERS:
+        window = text[:MODEL_CHUNK_CHARACTERS + 1]
+        sentence_end = max(
+            (match.end() for match in SENTENCE_BREAK.finditer(window)
+             if 0 < match.end() <= MODEL_CHUNK_CHARACTERS),
+            default=0,
+        )
+        word_end = max((match.start() for match in re.finditer(r"\s+", window)), default=0)
+        end = sentence_end or word_end or MODEL_CHUNK_CHARACTERS
+        yield text[:end].rstrip()
+        text = text[end:].lstrip()
+    if text:
+        yield text
 
 
 class SynthesisError(Exception):
@@ -75,15 +95,16 @@ class ChatterboxSynthesizer:
         if self.model is None:
             self.model = ChatterboxTurboTTS.from_pretrained(self.device, nano=self.nano)
 
-        with torch.inference_mode():
-            samples = self.model.generate(text, audio_prompt_path=str(reference))
-        if not samples.numel() or not torch.isfinite(samples).all():
-            raise ValueError("The model did not produce a valid waveform.")
-        pcm = samples.detach().clamp(-1.0, 1.0).mul(32767).round().to(torch.int16)
         output = BytesIO()
-        with wave.open(output, "wb") as audio:
+        with torch.inference_mode(), wave.open(output, "wb") as audio:
             audio.setnchannels(1)
             audio.setsampwidth(2)
             audio.setframerate(self.model.sr)
-            audio.writeframes(pcm.cpu().numpy().astype("<i2", copy=False).tobytes())
+            self.model.prepare_conditionals(str(reference))
+            for chunk in transcript_chunks(text):
+                samples = self.model.generate(chunk)
+                if not samples.numel() or not torch.isfinite(samples).all():
+                    raise ValueError("The model did not produce a valid waveform.")
+                pcm = samples.detach().clamp(-1.0, 1.0).mul(32767).round().to(torch.int16)
+                audio.writeframesraw(pcm.cpu().numpy().astype("<i2", copy=False).tobytes())
         return output.getvalue()

@@ -38,12 +38,12 @@
 
     <section class="playground" aria-labelledby="playground-title">
       <h2 id="playground-title">Playground</h2>
-      <form id="playground-form">
+      <div class="playground-input">
         <label for="transcript">Text to speak</label>
         <textarea id="transcript" rows="3" aria-describedby="transcript-guide" required disabled></textarea>
-        <p id="transcript-guide">Enter up to 300 characters of English text.</p>
-        <button id="generate" type="submit" disabled>Generate audio</button>
-      </form>
+        <p id="transcript-guide">Enter up to 5,000 characters of English text.</p>
+        <button id="generate" type="button" disabled>Generate audio</button>
+      </div>
       <p id="playground-feedback" role="status"></p>
       <audio id="playground-audio" aria-label="Generated speech" controls hidden></audio>
     </section>

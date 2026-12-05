@@ -3,6 +3,7 @@ import base64
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+from time import monotonic, sleep
 
 from behave import given, then, when
 from mcp import ClientSession
@@ -140,21 +141,73 @@ def check_page(context):
 def check_playground(context):
     assert context.response.status_code == 200
     assert '<textarea id="transcript"' in context.response.text
+    assert 'Enter up to 5,000 characters' in context.response.text
+    assert 'id="generate" type="button"' in context.response.text
     assert '>Generate audio</button>' in context.response.text
     assert '<audio id="playground-audio" aria-label="Generated speech" controls' in context.response.text
 
 
 @when('the Playground submits the transcript "{text}"')
-def submit_playground(context, text):
+def submit_playground(context, text, path="/speech"):
     context.response = context.service.http.post(
-        "/speech", content=text.encode("utf-8"),
+        path, content=text.encode("utf-8"),
         headers={"Content-Type": "text/plain; charset=UTF-8", "Origin": context.service.url},
     )
 
 
-@when('the Playground submits a 301-character transcript')
-def submit_long_playground_transcript(context):
-    submit_playground(context, "x" * 301)
+@when('the Playground submits a {length:d}-character transcript to {path}')
+def submit_long_playground_transcript(context, length, path):
+    submit_playground(context, "x" * length, path)
+
+
+@given('the Playground renderer is paused')
+def pause_playground_renderer(context):
+    context.renderer.block = True
+
+
+@when('the browser starts a speech job with a {length:d}-character transcript')
+def start_speech_job(context, length):
+    context.transcript = "𝄞" * length  # Four UTF-8 bytes per character.
+    response = context.service.http.post(
+        "/speech/jobs", content=context.transcript.encode("utf-8"),
+        headers={"Content-Type": "text/plain; charset=UTF-8", "Origin": context.service.url},
+    )
+    assert response.status_code == 202, response.text
+    context.result_path = response.headers["location"]
+
+
+@then('the speech job is pending')
+def check_pending_speech_job(context):
+    assert context.renderer.started.wait(5)
+    assert context.service.http.get(context.result_path).status_code == 202
+
+
+@when('the Playground renderer resumes')
+def resume_playground_renderer(context):
+    context.renderer.release.set()
+
+
+@then('the speech job ends with HTTP {status:d}')
+def check_speech_job_result(context, status):
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        context.response = context.service.http.get(context.result_path)
+        if context.response.status_code != 202:
+            check_status(context, status)
+            return
+        sleep(0.01)
+    raise AssertionError("The speech job did not finish")
+
+
+@then('the speech job returns playable PCM WAV audio')
+def check_speech_job_audio(context):
+    check_speech_job_result(context, 200)
+    check_playground_audio(context)
+
+
+@then('the renderer received the full transcript and the {name} recording')
+def check_full_transcript(context, name):
+    check_model_inputs(context, context.transcript, name)
 
 
 @then('the Playground receives playable PCM WAV audio')

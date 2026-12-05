@@ -14,9 +14,29 @@ Feature: Try the active voice in the Playground
     And the Playground error mentions "Upload a reference WAV"
     And the renderer was never called
 
-  Scenario: Reject a transcript beyond the character limit
+  Scenario Outline: Reject a transcript beyond the character limit
     Given the operator uploaded the first reference recording
-    When the Playground submits a 301-character transcript
+    When the Playground submits a 5001-character transcript to <path>
     Then the HTTP response status is 422
-    And the Playground error mentions "1–300 characters"
+    And the Playground error mentions "1–5,000 characters"
+    And the renderer was never called
+
+    Examples:
+      | path         |
+      | /speech      |
+      | /speech/jobs |
+
+  Scenario: Generate audio from a 5000-character transcript in the background
+    Given the operator uploaded the first reference recording
+    And the Playground renderer is paused
+    When the browser starts a speech job with a 5000-character transcript
+    Then the speech job is pending
+    When the Playground renderer resumes
+    Then the speech job returns playable PCM WAV audio
+    And the renderer received the full transcript and the first recording
+
+  Scenario: Report generation errors from a background job
+    When the browser starts a speech job with a 25-character transcript
+    Then the speech job ends with HTTP 503
+    And the Playground error mentions "Upload a reference WAV"
     And the renderer was never called
