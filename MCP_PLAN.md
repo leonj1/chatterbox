@@ -4,13 +4,19 @@ Build one Python service for a single operator. The operator opens the landing p
 
 ## First-release defaults
 
-- Serve a small, same-origin upload page at `/` and mount the official Python MCP SDK’s Streamable HTTP endpoint at `/mcp` in the same ASGI app. Package the service as an optional install extra and pin the SDK version after checking it against the repository’s dependency set. [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk), [MCP transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+- Serve the landing page and its WAV file picker at `/`. Mount the official Python MCP SDK’s Streamable HTTP endpoint at `/mcp` in the same ASGI app. Package the service as the `mcp` install extra. [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk), [MCP transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 - Use English Chatterbox Nano on CPU initially, with model and device settings for Turbo and CUDA. Both variants use `ChatterboxTurboTTS`. Pass the active recording via `audio_prompt_path` and encode the watermarked waveform as PCM WAV at `model.sr`. [Nano example](example_tts_nano.py#L5), [Model implementation](src/chatterbox/tts_turbo.py#L272)
-- Keep one active recording in a private, configurable data directory across restarts. Accept WAV initially, with proposed limits of 6–30 seconds and 10 MiB. Recommend around 10 seconds of clear speech the operator has permission to use. The model requires more than five seconds. [Reference audio handling](src/chatterbox/tts_turbo.py#L241)
+- Keep one active recording in a private, configurable data directory across restarts. Accept 6–30 seconds of mono or stereo PCM WAV at 8–96 kHz, up to 10 MiB. Recommend around 10 seconds of clear speech the operator has permission to use. The model requires more than five seconds. [Reference audio handling](src/chatterbox/tts_turbo.py#L242)
 
 ## MCP tool contract
 
 `synthesize_speech(text: str)` accepts 1–300 characters after trimming surrounding whitespace. It uses the reference active when synthesis starts and returns one `AudioContent` block with MIME type `audio/wav` and base64-encoded WAV bytes. Return actionable tool errors for invalid text, a missing recording, an unavailable model, or a full inference queue. For a missing recording, direct the operator to the landing page. Confirm both audio decoding and playback in the intended MCP host, since playback controls depend on the host. [MCP Python SDK audio results](https://py.sdk.modelcontextprotocol.io/servers/media/#returning-audio)
+
+## Gherkin acceptance tests
+
+- [MCP speech](features/mcp_speech.feature) connects an official MCP client over HTTP, discovers `synthesize_speech`, sends an English transcript, and verifies that the response contains one decodable PCM WAV. It checks that the transcript and active recording reach the renderer and covers validation, model failure, and queue saturation during a reference change.
+- [Reference upload](features/reference_upload.feature) covers the landing page, upload, playback retrieval, replacement, deletion, restart persistence, and rejected uploads or untrusted request origins.
+- Run `pip install -e '.[mcp,bdd]'` and `python -m behave`. The scenarios run a real HTTP server with a deterministic test renderer. The [real-model smoke test](README.md#chatterbox-mcp) uses Nano or Turbo and a speech recording.
 
 ## Milestones
 

@@ -43,6 +43,8 @@ pip-delete-this-directory.txt
 syn_out/
 checkpoints/
 .gradio
+.chatterbox-mcp/
+.venv/
 
 # Ignore generated sample .wav files
 **/*.wav

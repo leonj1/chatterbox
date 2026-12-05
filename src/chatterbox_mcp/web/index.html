@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chatterbox · Reference voice</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/voice.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="brand">Chatterbox</p>
+      <h1>Reference voice</h1>
+      <p>Upload a recording to set the voice Chatterbox uses for new MCP speech requests.</p>
+    </header>
+
+    <div class="voice-controls">
+      <section aria-labelledby="upload-title">
+        <h2 id="upload-title">Upload a recording</h2>
+        <p id="recording-guide">Choose a 6–30 second PCM WAV up to 10 MiB. About 10 seconds of clear speech works well. Use a voice you have permission to use.</p>
+        <form id="upload-form">
+          <label for="recording">WAV file</label>
+          <input id="recording" type="file" accept=".wav,audio/wav" aria-describedby="recording-guide" required disabled>
+          <button id="save" type="submit" disabled>Upload recording</button>
+        </form>
+      </section>
+
+      <section aria-labelledby="active-title">
+        <h2 id="active-title">Active recording</h2>
+        <p id="active-state">Checking for a recording…</p>
+        <audio id="preview" aria-label="Active reference recording" controls hidden></audio>
+        <button id="remove" type="button" class="secondary" hidden>Remove recording</button>
+      </section>
+    </div>
+    <p id="feedback" role="status" aria-live="polite"></p>
+
+    <section class="connection" aria-labelledby="connection-title">
+      <h2 id="connection-title">MCP connection</h2>
+      <p>Connect your MCP client over Streamable HTTP. Call <code>synthesize_speech</code> with the transcript in <code>text</code> to receive a WAV.</p>
+      <code id="endpoint">/mcp</code>
+    </section>
+    <noscript>Enable JavaScript to upload and manage the reference recording.</noscript>
+  </main>
+</body>
+</html>

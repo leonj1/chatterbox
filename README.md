@@ -70,6 +70,61 @@ pip install -e .
 ```
 We developed and tested Chatterbox on Python 3.11 on Debian 11 OS; the versions of the dependencies are pinned in `pyproject.toml` to ensure consistency. You can modify the code or dependencies in this installation mode.
 
+## Chatterbox MCP
+
+Install and launch the single-operator service from this checkout.
+
+```sh
+pip install -e '.[mcp]'
+chatterbox-mcp
+```
+
+Open `http://127.0.0.1:8000/` and upload a 6–30 second mono or stereo PCM WAV file at 8–96 kHz and up to 10 MiB. About 10 seconds of clear speech works well. Use a voice you have permission to use. The page plays, replaces, and removes the recording. By default the service saves one active WAV in `.chatterbox-mcp/`. Use `--data-dir` to change the location, or `--initial-reference voice.wav` to seed an empty data directory at startup.
+
+Connect your MCP client to `http://127.0.0.1:8000/mcp` over Streamable HTTP. Call `synthesize_speech` with `{"text": "This is a sample transcript."}`. Text must contain 1–300 characters after trimming. The tool returns one `audio/wav` block with base64-encoded 16-bit PCM audio. Chatterbox keeps the model’s watermark in the generated waveform. Client support determines whether the audio plays inline or needs to be saved to a file.
+
+The first synthesis loads English Chatterbox Nano on CPU and downloads weights if needed. To download the weights before starting the server, run `python -c 'from chatterbox.tts_turbo import ChatterboxTurboTTS; ChatterboxTurboTTS.from_pretrained("cpu", nano=True)'`. After the download, `HF_HUB_OFFLINE=1` uses the cached weights. Select alternate runtime settings with `--model turbo` or `--device cuda`. The single inference worker accepts up to four unfinished requests, including the active request.
+
+For remote use, put both `/` and `/mcp` behind an authenticated HTTPS reverse proxy, keeping the service on loopback. Preserve the external `Host` header and pass the exact public origin to `chatterbox-mcp --origin https://voice.example.com`. Configure the MCP client to authenticate to the proxy. Keep the service data directory private and avoid logging request bodies at the proxy.
+
+Run the Gherkin acceptance tests with a deterministic renderer.
+
+```sh
+pip install -e '.[mcp,bdd]'
+python -m behave
+```
+
+For a real-model smoke test, upload a speech reference and run this SDK client against the running service. Play `speech.wav`, replace the reference on the landing page, and repeat with the same transcript to check that the voice changes. The client prints the tool-call latency and WAV size.
+
+```python
+import asyncio
+import base64
+from pathlib import Path
+from time import perf_counter
+
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.types import AudioContent
+
+
+async def main():
+    async with streamable_http_client("http://127.0.0.1:8000/mcp") as (read, write, _):
+        async with ClientSession(read, write) as client:
+            await client.initialize()
+            start = perf_counter()
+            result = await client.call_tool("synthesize_speech", {"text": "This is a sample transcript."})
+            if result.isError:
+                raise RuntimeError(result.content)
+            audio, = result.content
+            assert isinstance(audio, AudioContent) and audio.mimeType == "audio/wav"
+            wav = base64.b64decode(audio.data, validate=True)
+            Path("speech.wav").write_bytes(wav)
+            print(f"{len(wav):,} WAV bytes in {perf_counter() - start:.2f}s")
+
+
+asyncio.run(main())
+```
+
 ## Usage
 
 ##### Chatterbox-Turbo

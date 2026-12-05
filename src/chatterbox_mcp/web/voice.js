@@ -1,0 +1,101 @@
+const form = document.querySelector('#upload-form');
+const recording = document.querySelector('#recording');
+const save = document.querySelector('#save');
+const remove = document.querySelector('#remove');
+const preview = document.querySelector('#preview');
+const activeState = document.querySelector('#active-state');
+const feedback = document.querySelector('#feedback');
+const referencePath = '/reference';
+const maxBytes = 10 * 1024 * 1024;
+let previewUrl;
+
+document.querySelector('#endpoint').textContent = new URL('/mcp', location.href).href;
+
+function showPreview(blob) {
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = blob ? URL.createObjectURL(blob) : undefined;
+  if (previewUrl) {
+    preview.src = previewUrl;
+  } else {
+    preview.removeAttribute('src');
+    preview.load();
+  }
+  preview.hidden = !previewUrl;
+  remove.hidden = !previewUrl;
+  activeState.textContent = previewUrl ? 'This recording is used for new speech requests.' : 'No recording uploaded yet.';
+  save.textContent = previewUrl ? 'Replace recording' : 'Upload recording';
+}
+
+function message(text, isError = false) {
+  feedback.textContent = text;
+  feedback.dataset.error = isError;
+}
+
+function setBusy(busy) {
+  recording.disabled = busy;
+  save.disabled = busy || recording.files.length === 0;
+  remove.disabled = busy;
+}
+
+async function refreshPreview() {
+  const response = await fetch(referencePath);
+  if (response.status === 404) {
+    showPreview();
+  } else if (response.ok) {
+    showPreview(await response.blob());
+  } else {
+    throw new Error(await response.text());
+  }
+}
+
+recording.addEventListener('change', () => setBusy(false));
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const file = recording.files[0];
+  if (!file) return;
+  if (file.size > maxBytes) {
+    message('Choose a WAV file of 10 MiB or less.', true);
+    return;
+  }
+  const replaced = Boolean(previewUrl);
+  setBusy(true);
+  message('Uploading recording…');
+  try {
+    const response = await fetch(referencePath, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: file,
+    });
+    if (!response.ok) throw new Error(await response.text());
+    showPreview(file.slice(0, file.size, 'audio/wav'));
+    form.reset();
+    message(replaced ? 'Recording replaced.' : 'Recording uploaded.');
+  } catch (error) {
+    message(error.message || 'Upload failed. Try again.', true);
+  } finally {
+    setBusy(false);
+  }
+});
+
+remove.addEventListener('click', async () => {
+  setBusy(true);
+  message('Removing recording…');
+  try {
+    const response = await fetch(referencePath, { method: 'DELETE' });
+    if (!response.ok) throw new Error(await response.text());
+    showPreview();
+    message('Recording removed.');
+    recording.disabled = false;
+    recording.focus();
+  } catch (error) {
+    message(error.message || 'Removal failed. Try again.', true);
+  } finally {
+    setBusy(false);
+  }
+});
+
+setBusy(true);
+refreshPreview().catch(() => {
+  activeState.textContent = 'Could not load the active recording. Reload the page to try again.';
+}).finally(() => setBusy(false));

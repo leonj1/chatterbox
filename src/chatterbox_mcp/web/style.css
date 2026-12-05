@@ -1,0 +1,42 @@
+:root {
+  color-scheme: dark;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  background: #151821;
+  color: #f6f3ed;
+  --muted: #c2c5cf;
+  --border: #3d4352;
+  --accent: #bff1ac;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+main { width: min(58rem, 100%); margin: 0 auto; padding: clamp(1.25rem, 7vw, 5.25rem) clamp(1.25rem, 5vw, 3rem); }
+header { margin-bottom: 2.25rem; }
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(2.5rem, 7vw, 4.2rem); letter-spacing: -.055em; line-height: 1.05; }
+h2 { font-size: 1.2rem; letter-spacing: -.02em; }
+p { color: var(--muted); line-height: 1.6; }
+header > p:last-child, section > p { margin-top: .55rem; }
+.brand { color: var(--accent); margin-bottom: .65rem; font-weight: 700; }
+.voice-controls { display: grid; grid-template-columns: 1.25fr 1fr; gap: 1rem; }
+.voice-controls > section { border: 1px solid var(--border); background: #1f2330; border-radius: 1rem; padding: 1.5rem; min-width: 0; }
+form { display: grid; gap: .65rem; margin-top: 1.4rem; }
+label { font-size: .9rem; font-weight: 650; }
+input, button { font: inherit; }
+input[type="file"] { max-width: 100%; width: 100%; border: 1px dashed var(--border); border-radius: .55rem; padding: .55rem; background: #181b25; }
+input::file-selector-button { font: inherit; margin-right: .65rem; padding: .4rem .6rem; border: 0; border-radius: .3rem; cursor: pointer; }
+button { justify-self: start; border: 1px solid transparent; border-radius: .45rem; padding: .6rem .9rem; font-weight: 700; cursor: pointer; background: var(--accent); color: #142012; }
+button:not(:disabled):hover { filter: brightness(1.12); }
+button:disabled { cursor: default; opacity: .55; }
+button.secondary { color: #f6f3ed; background: transparent; border-color: var(--border); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+audio { display: block; width: 100%; margin: 1rem 0; }
+#feedback { min-height: 1.6em; margin: .65rem 0 1.25rem; }
+#feedback[data-error="true"] { color: #ffc2b5; }
+.connection { padding-top: 1.25rem; border-top: 1px solid var(--border); }
+#endpoint { display: block; overflow-wrap: anywhere; width: fit-content; margin-top: .75rem; padding: .45rem .65rem; border-radius: .45rem; background: #252a38; color: var(--accent); }
+
+@media (max-width: 44rem) {
+  .voice-controls { grid-template-columns: 1fr; }
+}

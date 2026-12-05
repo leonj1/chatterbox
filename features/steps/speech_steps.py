@@ -1,0 +1,181 @@
+import asyncio
+import base64
+import wave
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+
+from behave import given, then, when
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.types import AudioContent, TextContent
+
+
+async def call_tool(url, text):
+    async with streamable_http_client(f"{url}/mcp") as (read, write, _):
+        async with ClientSession(read, write) as client:
+            await client.initialize()
+            return await client.call_tool("synthesize_speech", {"text": text})
+
+
+async def list_tools(url):
+    async with streamable_http_client(f"{url}/mcp") as (read, write, _):
+        async with ClientSession(read, write) as client:
+            await client.initialize()
+            return (await client.list_tools()).tools
+
+
+@given('the operator uploaded the {name} reference recording')
+@when('the operator uploads the {name} reference recording')
+def upload_reference(context, name):
+    response = context.service.http.put(
+        "/reference", content=context.recordings[name],
+        headers={"Content-Type": "audio/wav", "Origin": context.service.url},
+    )
+    assert response.status_code == 204, response.text
+
+
+@when('an MCP client connects to /mcp and lists tools')
+def discover(context):
+    context.tools = asyncio.run(list_tools(context.service.url))
+
+
+@then('it discovers synthesize_speech with a required text argument')
+def check_discovery(context):
+    tool = next(tool for tool in context.tools if tool.name == "synthesize_speech")
+    assert tool.inputSchema["required"] == ["text"]
+    assert tool.inputSchema["properties"]["text"]["type"] == "string"
+
+
+@when('the client calls synthesize_speech with the transcript "{text}"')
+def submit_text(context, text):
+    context.result = asyncio.run(call_tool(context.service.url, text))
+
+
+@when('the client calls synthesize_speech with a {kind} transcript')
+def submit_invalid(context, kind):
+    submit_text(context, {"whitespace-only": " \t  ", "301-character": "x" * 301}[kind])
+
+
+@then('the call returns one playable PCM WAV audio block with MIME type audio/wav')
+def check_audio(context):
+    result = context.result
+    assert not result.isError, result.content
+    assert result.structuredContent is None
+    assert len(result.content) == 1
+    audio = result.content[0]
+    assert isinstance(audio, AudioContent) and audio.mimeType == "audio/wav", audio
+    with wave.open(BytesIO(base64.b64decode(audio.data, validate=True)), "rb") as wav:
+        assert wav.getframerate() == 24_000
+        assert wav.getnchannels() == 1 and wav.getsampwidth() == 2
+        assert wav.getnframes() > 0
+        assert any(wav.readframes(wav.getnframes()))
+
+
+@then('the renderer received the transcript "{text}" and the {name} recording')
+def check_model_inputs(context, text, name):
+    assert context.renderer.calls[-1][:2] == (text, context.recordings[name])
+
+
+@then('the renderer used the first recording throughout that call')
+def check_snapshot(context):
+    _, start, end = context.renderer.calls[0]
+    assert start == end == context.recordings["first"]
+
+
+@then('the MCP tool returns an error mentioning "{message}"')
+def check_error(context, message):
+    assert context.result.isError, context.result.content
+    assert any(isinstance(block, TextContent) and message in block.text for block in context.result.content), context.result.content
+
+
+@then('the renderer was never called')
+def check_no_calls(context):
+    assert not context.renderer.started.is_set()
+
+
+@given('the renderer is unavailable')
+def fail_renderer(context):
+    context.renderer.fail = True
+
+
+@given('the renderer is still processing an MCP call')
+def start_render(context):
+    context.renderer.block = True
+    pool = ThreadPoolExecutor(max_workers=1)
+    context.add_cleanup(pool.shutdown)
+    context.add_cleanup(context.renderer.release.set)
+    context.running_call = pool.submit(asyncio.run, call_tool(context.service.url, "I started first."))
+    assert context.renderer.started.wait(5), "The first synthesis never started"
+
+
+@when('the renderer finishes its first call')
+def finish_render(context):
+    context.renderer.release.set()
+    context.result = context.running_call.result(timeout=10)
+
+
+@then('there is no private synthesis snapshot left on disk')
+def check_no_snapshot(context):
+    assert not list(context.service.directory.glob("synthesis-*"))
+
+
+@when('the operator opens the landing page')
+def open_page(context):
+    context.response = context.service.http.get("/")
+
+
+@then('the page shows a WAV file picker and an audio preview')
+def check_page(context):
+    assert context.response.status_code == 200
+    assert 'type="file"' in context.response.text
+    assert 'accept=".wav,audio/wav"' in context.response.text
+    assert '<audio id="preview"' in context.response.text
+
+
+@then('the browser can retrieve the {name} recording for playback')
+def check_preview(context, name):
+    response = context.service.http.get("/reference")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.content == context.recordings[name]
+
+
+@when('the service restarts')
+def restart_service(context):
+    context.service.stop()
+    context.service.start()
+
+
+@when('the operator removes the reference recording')
+def remove_reference(context):
+    response = context.service.http.delete("/reference", headers={"Origin": context.service.url})
+    assert response.status_code == 204
+
+
+@then('no reference is available for playback')
+def check_missing(context):
+    assert context.service.http.get("/reference").status_code == 404
+
+
+@when('the operator uploads a {kind} replacement')
+def upload_invalid(context, kind):
+    context.response = context.service.http.put(
+        "/reference", content=context.invalid_recordings[kind], headers={"Content-Type": "audio/wav"},
+    )
+
+
+@then('the upload is rejected with HTTP {status:d}')
+@then('the HTTP response status is {status:d}')
+def check_status(context, status):
+    assert context.response.status_code == status, context.response.text
+
+
+@when('a request to the MCP endpoint uses an untrusted Host header')
+def wrong_host(context):
+    context.response = context.service.http.post("/mcp", headers={"Host": "untrusted.example"})
+
+
+@when('a request tries to delete the recording from an untrusted Origin')
+def wrong_origin(context):
+    context.response = context.service.http.delete("/reference", headers={"Origin": "https://untrusted.example"})

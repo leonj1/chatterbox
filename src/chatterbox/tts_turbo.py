@@ -203,6 +203,7 @@ class ChatterboxTurboTTS:
             token=os.getenv("HF_TOKEN") or None,
             # Optional: Filter to download only what you need
             allow_patterns=["*.safetensors", "*.json", "*.txt", "*.pt", "*.model"],
+            ignore_patterns=["s3gen.safetensors"],  # Turbo and Nano use s3gen_meanflow.safetensors.
         )
         try:
             local_path = snapshot_download(**download_kwargs)
