@@ -92,6 +92,7 @@ def create_app(
         reference, render or OmniVoiceSynthesizer("cpu"), capacity,
         render_remote=qwen.render if qwen else None,
     )
+    speech_job_headers = {**AUDIO_HEADERS, "X-Speech-Engine": "qwen3-tts-gpu"} if qwen else AUDIO_HEADERS
     speech_jobs: dict[UUID, asyncio.Task[bytes]] = {}
     hosts = [f"{host}:{port}" for host in ("127.0.0.1", "localhost", "[::1]")]
     if port == 80:
@@ -178,7 +179,7 @@ def create_app(
         job.add_done_callback(expire_result)
         return Response(
             status_code=202,
-            headers={**AUDIO_HEADERS, "Location": f"/speech/jobs/{job_id}"},
+            headers={**speech_job_headers, "Location": f"/speech/jobs/{job_id}"},
         )
 
     async def get_speech_job(request: Request) -> Response:
@@ -194,7 +195,7 @@ def create_app(
             wav = job.result()
         except SynthesisError as exc:
             return audio_error(str(exc), 503)
-        return Response(wav, media_type="audio/wav", headers=AUDIO_HEADERS)
+        return Response(wav, media_type="audio/wav", headers=speech_job_headers)
 
     async def healthcheck(request: Request) -> Response:
         headers = {"X-Qwen-Worker": "connected" if qwen.connected else "offline"} if qwen else None

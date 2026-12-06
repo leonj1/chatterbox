@@ -2,11 +2,14 @@
   const transcript = document.querySelector('#transcript');
   const generate = document.querySelector('#generate');
   const clear = document.querySelector('#clear');
-  const progress = document.querySelector('#playground-progress');
+  const progressPanel = document.querySelector('#playground-progress');
+  const progress = progressPanel.querySelector('progress');
+  const progressSteps = Array.from(progressPanel.querySelectorAll('li'));
   const feedback = document.querySelector('#playground-feedback');
   const audio = document.querySelector('#playground-audio');
   const maxCharacters = 5000;
   const generationTimeoutMs = 30 * 60 * 1000;
+  const qwenGpuEngine = 'qwen3-tts-gpu';
   let generating = false;
   let lastVoiceVersion = voiceVersion;
 
@@ -23,6 +26,7 @@
   }
 
   function clearAudio() {
+    progressPanel.hidden = true;
     if (audio.hasAttribute('src')) {
       URL.revokeObjectURL(audio.src);
       audio.removeAttribute('src');
@@ -51,7 +55,7 @@
     if (!result?.startsWith('/speech/jobs/')) {
       throw new Error('Could not find the audio result. Try again.');
     }
-    setStage(1);
+    setStage(1, job.headers.get('x-speech-engine') === qwenGpuEngine);
     const fetchResult = method => fetch(result, {
       method,
       cache: 'no-store',
@@ -68,7 +72,10 @@
     if (!response.ok || !response.headers.get('content-type')?.startsWith('audio/wav')) {
       throw await responseError(response);
     }
-    return response.blob();
+    return {
+      wav: await response.blob(),
+      usedQwenGpu: response.headers.get('x-speech-engine') === qwenGpuEngine,
+    };
   }
 
   function transcriptChanged() {
@@ -89,7 +96,6 @@
     if (lastVoiceVersion !== voiceVersion) {
       lastVoiceVersion = voiceVersion;
       clearAudio();
-      progress.hidden = true;
       report(generating ? 'Voice changed. Generate again when the current request finishes.' : '');
     }
     updateControls();
@@ -109,18 +115,23 @@
     }
 
     clearAudio();
+    report('');
     const requestVoiceVersion = voiceVersion;
-    const stages = [
-      'Sending request…',
-      length > 300 ? 'Generating audio… Long transcripts can take several minutes.' : 'Generating audio…',
-      'Downloading audio…',
-    ];
-    function setStage(step) {
+    function setStage(step, usingQwenGpu = false) {
       if (requestVoiceVersion !== voiceVersion) return;
       progress.value = step;
-      progress.setAttribute('aria-valuetext', stages[step]);
-      progress.hidden = false;
-      report(stages[step]);
+      progress.setAttribute('aria-valuetext', progressSteps[step]?.textContent ?? 'Complete');
+      progressSteps.forEach((label, index) => {
+        if (index === step) label.setAttribute('aria-current', 'step');
+        else label.removeAttribute('aria-current');
+        label.toggleAttribute('data-complete', index < step);
+      });
+      progressPanel.hidden = false;
+      if (step === 1) {
+        const engine = usingQwenGpu ? 'Qwen3-TTS on GPU.' : '';
+        const timing = length > 300 ? 'Long transcripts can take several minutes.' : '';
+        report([engine, timing].filter(Boolean).join(' '));
+      }
     }
 
     generating = true;
@@ -128,21 +139,22 @@
     setStage(0);
     const deadline = AbortSignal.timeout(generationTimeoutMs);
     try {
-      const wav = await requestAudio(text, selectedVoiceId, deadline, setStage);
+      const { wav, usedQwenGpu } = await requestAudio(text, selectedVoiceId, deadline, setStage);
       if (requestVoiceVersion === voiceVersion) {
         audio.src = URL.createObjectURL(wav);
         audio.hidden = false;
-        report('Audio ready to play.');
+        setStage(progressSteps.length);
+        report(usedQwenGpu ? 'Audio ready to play. Generated with Qwen3-TTS on GPU.' : 'Audio ready to play.');
       }
     } catch (error) {
       if (requestVoiceVersion === voiceVersion) {
+        progressPanel.hidden = true;
         report(deadline.aborted
           ? 'Audio generation did not finish within 30 minutes.'
           : error.message || 'Could not generate audio. Try again.', true);
       }
     } finally {
       generating = false;
-      progress.hidden = true;
       if (requestVoiceVersion !== voiceVersion) {
         report('Voice changed. Generate audio again.');
       }

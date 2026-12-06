@@ -222,6 +222,9 @@ def start_speech_job(context, text):
         headers={"Content-Type": "text/plain; charset=UTF-8", "Origin": context.service.url},
     )
     assert response.status_code == 202, response.text
+    assert response.headers.get("x-speech-engine") == (
+        "qwen3-tts-gpu" if context.service.qwen_worker_token else None
+    )
     context.result_path = response.headers["location"]
 
 
@@ -348,6 +351,9 @@ def finish_qwen_tool_call(context):
 @then('the speech job returns playable PCM WAV audio')
 def check_speech_job_audio(context):
     check_speech_job_result(context, 200)
+    assert context.response.headers.get("x-speech-engine") == (
+        "qwen3-tts-gpu" if context.service.qwen_worker_token else None
+    )
     check_playground_audio(context)
 
 

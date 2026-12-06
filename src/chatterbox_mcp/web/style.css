@@ -41,7 +41,13 @@ audio { display: block; width: 100%; margin: 1rem 0; }
 .playground { margin-bottom: 1.5rem; }
 .playground-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
 #transcript-guide { font-size: .85rem; }
-#playground-progress { display: block; width: 100%; height: .4rem; margin-top: .75rem; accent-color: var(--accent); }
+#playground-progress { margin-top: .75rem; }
+#playground-progress progress { display: block; width: 100%; height: .4rem; accent-color: var(--accent); }
+#playground-progress ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; list-style: none; margin: .45rem 0 0; padding: 0; font-size: .85rem; color: var(--muted); }
+#playground-progress li:nth-child(2) { text-align: center; }
+#playground-progress li:last-child { text-align: right; }
+#playground-progress [aria-current="step"] { color: var(--accent); font-weight: 700; text-decoration: underline; }
+#playground-progress [data-complete]::before { content: '✓ '; }
 #playground-feedback:empty { margin: 0; }
 #playground-audio { margin-bottom: 0; }
 .connection { padding-top: 1.25rem; border-top: 1px solid var(--border); }
