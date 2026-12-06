@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
+from uuid import UUID
 
 from .reference import ReferenceStore
 
@@ -35,6 +36,10 @@ class SynthesisError(Exception):
     pass
 
 
+class VoiceNotFound(SynthesisError):
+    pass
+
+
 class SynthesisWorker:
     def __init__(self, reference: ReferenceStore, render: Callable[[str, Path], bytes], capacity: int):
         self.reference = reference
@@ -43,8 +48,8 @@ class SynthesisWorker:
         self.pending = 0
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="chatterbox")
 
-    async def synthesize(self, text: str) -> bytes:
-        job, future = await self.submit(text)
+    async def synthesize(self, text: str, voice_id: UUID | None = None) -> bytes:
+        job, future = await self.submit(text, voice_id)
         try:
             return await asyncio.shield(future)
         except asyncio.CancelledError:
@@ -52,12 +57,12 @@ class SynthesisWorker:
             job.cancel()
             raise
 
-    async def submit(self, text: str) -> tuple[Future[bytes], asyncio.Future[bytes]]:
+    async def submit(self, text: str, voice_id: UUID | None = None) -> tuple[Future[bytes], asyncio.Future[bytes]]:
         if self.pending >= self.capacity:
             raise SynthesisError("The synthesis queue is full. Retry when a request finishes.")
         self.pending += 1
         try:
-            reference = await asyncio.to_thread(self._read_reference)
+            reference = await asyncio.to_thread(self._read_reference, voice_id)
             job = self.executor.submit(self._render, text, reference)
         except BaseException:
             self.pending -= 1
@@ -71,10 +76,12 @@ class SynthesisWorker:
         if not future.cancelled():
             future.exception()  # Retrieve errors even if the client disconnected.
 
-    def _read_reference(self) -> bytes:
+    def _read_reference(self, voice_id: UUID | None) -> bytes:
         try:
-            return self.reference.read()
+            return self.reference.read(voice_id)
         except FileNotFoundError as exc:
+            if voice_id is not None:
+                raise VoiceNotFound("The selected voice is no longer available. Choose another voice.") from exc
             raise SynthesisError("Upload a reference recording on the landing page (/) before synthesizing.") from exc
         except OSError as exc:
             logger.error("Reference storage failed (%s)", type(exc).__name__)

@@ -81,11 +81,11 @@ chatterbox-mcp
 
 Open `http://127.0.0.1:8000/` and upload a WAV or M4A file up to 10 MiB. WAV uploads must be mono or stereo PCM at 8–96 kHz. For M4A uploads, install `ffmpeg` and `ffprobe` on the server's PATH. The service converts M4A to WAV for playback and synthesis. About 10 seconds of clear speech works well. Chatterbox Nano and Turbo require more than five seconds for synthesis. Use a voice you have permission to use.
 
-The page plays, replaces, and removes the recording. By default the service saves one active WAV in `.chatterbox-mcp/`. Use `--data-dir` to change the location or `--initial-reference voice.wav` or `--initial-reference voice.m4a` to seed an empty data directory at startup.
+Choosing a file uploads it immediately and adds it to the saved voices. The page lets you play or remove the selected recording. By default the service saves voices in `.chatterbox-mcp/`. Use `--data-dir` to change the location or `--initial-reference voice.wav` or `--initial-reference voice.m4a` to seed an empty voice list at startup.
 
-To try the active voice on the landing page, upload your recording, enter up to 5,000 characters of English text in **Playground**, select **Generate audio**, then play the result. Long transcripts can take several minutes on CPU. Each request captures the active recording when the server accepts it and computes fresh audio. The server holds a completed Playground result in memory for one download, for up to five minutes. Replacing or removing the recording clears the generated player.
+In **Playground**, choose a saved voice, enter up to 5,000 characters of English text, select **Generate audio**, then play the result. Long transcripts can take several minutes on CPU. Each request captures the selected recording when the server accepts it and computes fresh audio. The server holds a completed Playground result in memory for one download, for up to five minutes. Changing the selected voice clears the generated player.
 
-Connect your MCP client to `http://127.0.0.1:8000/mcp` over Streamable HTTP. Call `synthesize_speech` with `{"text": "This is a sample transcript."}`. Text must contain 1–300 characters after trimming. The tool returns one `audio/wav` block with base64-encoded 16-bit PCM audio. When using Nano or Turbo, the service preserves Chatterbox's watermark. Client support determines whether the audio plays inline or needs to be saved to a file.
+Connect your MCP client to `http://127.0.0.1:8000/mcp` over Streamable HTTP. Call `synthesize_speech` with `{"text": "This is a sample transcript."}`. Text must contain 1–300 characters after trimming. The tool uses the most recently saved voice and returns one `audio/wav` block with base64-encoded 16-bit PCM audio. When using Nano or Turbo, the service preserves Chatterbox's watermark. Client support determines whether the audio plays inline or needs to be saved to a file.
 
 The first synthesis loads English Chatterbox Nano on CPU and downloads weights if needed. To download the weights before starting the server, run `python -c 'from chatterbox.tts_turbo import ChatterboxTurboTTS; ChatterboxTurboTTS.from_pretrained("cpu", nano=True)'`. After the download, `HF_HUB_OFFLINE=1` uses the cached weights. Select alternate runtime settings with `--model turbo` or `--device cuda`. The single inference worker accepts up to four unfinished requests, including the active request.
 
@@ -107,7 +107,7 @@ pip install -e '.[mcp,bdd]'
 python -m behave
 ```
 
-For a real-model smoke test, upload a speech reference and run this SDK client against the running service. Play `speech.wav`, replace the reference on the landing page, and repeat with the same transcript to check that the voice changes. The client prints the tool-call latency and WAV size.
+For a real-model smoke test, upload a speech reference and run this SDK client against the running service. Play `speech.wav`, upload another reference on the landing page, and repeat with the same transcript to check that the voice changes. The client prints the tool-call latency and WAV size.
 
 ```python
 import asyncio

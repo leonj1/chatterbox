@@ -1,142 +1,165 @@
 const recording = document.querySelector('#recording');
-const save = document.querySelector('#save');
+const voiceSelect = document.querySelector('#voice');
 const remove = document.querySelector('#remove');
 const preview = document.querySelector('#preview');
-const activeState = document.querySelector('#active-state');
-const feedback = document.querySelector('#feedback');
-const referencePath = '/reference';
+const previewState = document.querySelector('#preview-state');
+const voiceFeedback = document.querySelector('#feedback');
+const voicesPath = '/voices';
 const maxBytes = 10 * 1024 * 1024;
 const uploadTypes = new Map([['wav', 'audio/wav'], ['m4a', 'audio/mp4']]);
-let previewUrl;
-let referenceVersion = 0;
-let updatingReference = false;
+let voices = [];
+let selectedVoiceId = '';
+let voiceVersion = 0;
+let updatingVoices = true;
+let previewRequest;
 
 document.querySelector('#endpoint').textContent = new URL('/mcp', location.href).href;
 
 function showPreview(blob) {
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = blob ? URL.createObjectURL(blob) : undefined;
-  if (previewUrl) {
-    preview.src = previewUrl;
+  if (preview.hasAttribute('src')) URL.revokeObjectURL(preview.src);
+  if (blob) {
+    preview.src = URL.createObjectURL(blob);
   } else {
     preview.removeAttribute('src');
     preview.load();
   }
-  preview.hidden = !previewUrl;
-  remove.hidden = !previewUrl;
-  activeState.textContent = previewUrl ? 'This recording is used for new speech requests.' : 'No recording uploaded yet.';
-  save.textContent = previewUrl ? 'Replace recording' : 'Upload recording';
+  preview.hidden = !blob;
 }
 
 function message(text, isError = false) {
-  feedback.textContent = text;
-  feedback.dataset.error = isError;
+  voiceFeedback.textContent = text;
+  voiceFeedback.dataset.error = isError;
 }
 
-function setBusy(busy) {
-  updatingReference = busy;
+function setVoiceBusy(busy) {
+  updatingVoices = busy;
   recording.disabled = busy;
-  save.disabled = busy || recording.files.length === 0;
+  voiceSelect.disabled = busy || voices.length === 0;
   remove.disabled = busy;
-  document.dispatchEvent(new Event('referencechange'));
+  document.dispatchEvent(new Event('voicechange'));
 }
 
-function referenceChanged() {
-  referenceVersion += 1;
-  document.dispatchEvent(new Event('referencechange'));
-}
+async function loadPreview(voice) {
+  previewRequest?.abort();
+  showPreview();
+  remove.hidden = !voice;
+  previewState.textContent = voice ? voice.name : 'No recordings uploaded yet.';
+  if (!voice) return;
 
-async function refreshPreview() {
-  const response = await fetch(referencePath, {
-    cache: 'no-store',
-    signal: AbortSignal.timeout(15000),
-  });
-  if (response.status === 404) {
-    showPreview();
-  } else if (response.ok) {
-    showPreview(await response.blob());
-  } else {
-    throw new Error(await response.text());
+  const request = new AbortController();
+  previewRequest = request;
+  try {
+    const response = await fetch(`${voicesPath}/${voice.id}`, {
+      cache: 'no-store',
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(30000)]),
+    });
+    if (!response.ok) throw new Error();
+    const wav = await response.blob();
+    if (!request.signal.aborted) showPreview(wav);
+  } catch {
+    if (!request.signal.aborted) {
+      previewState.textContent = `${voice.name} · Could not load the recording for playback.`;
+    }
   }
 }
 
-recording.addEventListener('change', () => {
-  message(recording.files.length
-    ? 'Upload the selected recording now or select Generate audio to use it.'
-    : '');
-  setBusy(false);
-});
+function selectVoice(id) {
+  const changed = selectedVoiceId !== id;
+  selectedVoiceId = id;
+  voiceSelect.value = id;
+  loadPreview(voices.find(voice => voice.id === id));
+  if (changed) {
+    voiceVersion += 1;
+    document.dispatchEvent(new Event('voicechange'));
+  }
+}
 
-async function uploadRecording(report = message) {
+function showVoices(id = voices[0]?.id || '') {
+  voiceSelect.replaceChildren(...voices.map(voice => new Option(voice.name, voice.id)));
+  if (!voices.length) voiceSelect.add(new Option('Upload a recording to choose a voice', ''));
+  selectVoice(id);
+}
+
+async function responseMessage(response, fallback) {
+  if (!response.ok && response.headers.get('content-type')?.startsWith('text/plain')) {
+    return (await response.text()).trim() || fallback;
+  }
+  return fallback;
+}
+
+recording.addEventListener('change', async () => {
   const file = recording.files[0];
-  if (!file) return false;
-  message('');
+  if (!file) return;
+  recording.value = '';
   const mediaType = uploadTypes.get(file.name.toLowerCase().split('.').pop());
   if (!mediaType) {
-    report('Choose a WAV or M4A file.', true);
-    return false;
+    message('Choose a WAV or M4A file.', true);
+    return;
   }
   if (file.size > maxBytes) {
-    report('Choose a WAV or M4A file of 10 MiB or less.', true);
-    return false;
+    message('Choose a WAV or M4A file of 10 MiB or less.', true);
+    return;
   }
-  const replaced = Boolean(previewUrl);
-  setBusy(true);
-  report('Uploading the selected recording…');
+
+  setVoiceBusy(true);
+  message(`Uploading ${file.name}…`);
   try {
-    const response = await fetch(referencePath, {
-      method: 'PUT',
+    const query = new URLSearchParams({ name: file.name });
+    const response = await fetch(`${voicesPath}?${query}`, {
+      method: 'POST',
       headers: { 'Content-Type': mediaType },
       body: file,
     });
-    if (response.status !== 204) {
-      const detail = !response.ok && response.headers.get('content-type')?.startsWith('text/plain')
-        ? (await response.text()).trim()
-        : '';
-      const fallback = response.ok
-        ? 'The server did not confirm the upload. Reload the page and try again.'
-        : `Upload failed (HTTP ${response.status}). Try again.`;
-      report(detail || fallback, true);
-      return false;
+    if (response.status !== 201) {
+      message(await responseMessage(response, `Could not save the recording (HTTP ${response.status}).`), true);
+      return;
     }
-    recording.value = '';
-    referenceChanged();
-    message(replaced ? 'Recording replaced.' : 'Recording uploaded.');
-    try {
-      await refreshPreview();
-    } catch {
-      showPreview();
-      activeState.textContent = 'Could not load the saved recording. Reload the page to try again.';
-    }
-    return true;
+    const voice = await response.json();
+    voices.unshift(voice);
+    showVoices(voice.id);
+    message(`${voice.name} added to your voices.`);
   } catch {
-    report('Could not reach the server to upload the recording. Check your connection and try again.', true);
-    return false;
+    message('Could not confirm the upload. Check your connection and reload to see saved voices.', true);
   } finally {
-    setBusy(false);
-  }
-}
-
-save.addEventListener('click', () => uploadRecording());
-
-remove.addEventListener('click', async () => {
-  setBusy(true);
-  message('Removing recording…');
-  try {
-    const response = await fetch(referencePath, { method: 'DELETE' });
-    if (!response.ok) throw new Error(await response.text());
-    showPreview();
-    referenceChanged();
-    message('Recording removed.');
-    recording.disabled = false;
-    recording.focus();
-  } catch (error) {
-    message(error.message || 'Removal failed. Try again.', true);
-  } finally {
-    setBusy(false);
+    setVoiceBusy(false);
   }
 });
 
-refreshPreview().catch(() => {
-  activeState.textContent = 'Could not load the active recording. Reload the page to try again.';
-}).finally(() => setBusy(false));
+voiceSelect.addEventListener('change', () => selectVoice(voiceSelect.value));
+
+remove.addEventListener('click', async () => {
+  const id = selectedVoiceId;
+  setVoiceBusy(true);
+  message('Removing recording…');
+  try {
+    const response = await fetch(`${voicesPath}/${id}`, { method: 'DELETE' });
+    if (!response.ok && response.status !== 404) {
+      message(await responseMessage(response, 'Could not remove the recording. Try again.'), true);
+      return;
+    }
+    voices = voices.filter(voice => voice.id !== id);
+    showVoices();
+    message('Recording removed.');
+  } catch {
+    message('Could not remove the recording. Check your connection and try again.', true);
+  } finally {
+    setVoiceBusy(false);
+    (voices.length ? voiceSelect : recording).focus();
+  }
+});
+
+async function loadVoices() {
+  try {
+    const response = await fetch(voicesPath, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error();
+    voices = await response.json();
+    showVoices();
+  } catch {
+    voiceSelect.replaceChildren(new Option('Could not load saved voices', ''));
+    previewState.textContent = 'Could not load saved voices. Reload the page to try again.';
+  } finally {
+    setVoiceBusy(false);
+  }
+}
+
+loadVoices();

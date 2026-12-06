@@ -1,16 +1,25 @@
 import json
-import os
 import subprocess
 import wave
 from contextlib import contextmanager
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
+from threading import Lock
+from uuid import UUID, uuid4
 
 MAX_REFERENCE_BYTES = 10 * 1024 * 1024
 WAV_MEDIA_TYPE = "audio/wav"
 M4A_MEDIA_TYPES = frozenset({"audio/mp4", "audio/m4a", "audio/x-m4a"})
 REFERENCE_MEDIA_TYPES = M4A_MEDIA_TYPES | {WAV_MEDIA_TYPE}
+LEGACY_VOICE_ID = UUID(int=0)
+
+
+@dataclass(frozen=True)
+class Voice:
+    id: UUID
+    name: str
 
 
 class InvalidReference(ValueError):
@@ -100,28 +109,67 @@ class ReferenceStore:
     def __init__(self, directory: Path):
         self.directory = directory
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.active = directory / "reference.wav"
+        self.legacy = directory / "reference.wav"
+        self.voices = directory / "voices"
+        self.voices.mkdir(mode=0o700, exist_ok=True)
+        self.lock = Lock()
 
-    def replace(self, data: bytes | bytearray, media_type: str = WAV_MEDIA_TYPE) -> None:
+    def add(self, data: bytes | bytearray, media_type: str = WAV_MEDIA_TYPE, name: str = "") -> Voice:
         if len(data) > MAX_REFERENCE_BYTES:
             raise ReferenceTooLarge()
         if media_type in M4A_MEDIA_TYPES:
             data = convert_m4a(data, self.directory)
         validate_reference(data)
-        with NamedTemporaryFile(dir=self.directory, delete=False) as upload:
-            staged = Path(upload.name)
-            try:
-                upload.write(data)
-                upload.close()
-                os.replace(staged, self.active)
-            finally:
-                staged.unlink(missing_ok=True)
+        voice_id = uuid4()
+        base_name = " ".join(Path(name).stem.split())[:160] or "Recording"
+        with TemporaryDirectory(dir=self.directory.resolve(), prefix="voice-") as temp:
+            staged = Path(temp)
+            (staged / "reference.wav").write_bytes(data)
+            with self.lock:
+                used_names = {voice.name.casefold() for voice in self._list()}
+                label = base_name
+                suffix = 2
+                while label.casefold() in used_names:
+                    label = f"{base_name} ({suffix})"
+                    suffix += 1
+                (staged / "name").write_text(label, encoding="utf-8")
+                staged.rename(self.voices / str(voice_id))
+        return Voice(voice_id, label)
 
-    def read(self) -> bytes:
-        return self.active.read_bytes()
+    def _list(self) -> list[Voice]:
+        folders = sorted(self.voices.iterdir(), key=lambda folder: folder.stat().st_mtime_ns, reverse=True)
+        voices = [Voice(UUID(folder.name), (folder / "name").read_text(encoding="utf-8")) for folder in folders]
+        if self.legacy.is_file():
+            voices.append(Voice(LEGACY_VOICE_ID, "Saved recording"))
+        return voices
 
-    def remove(self) -> None:
-        self.active.unlink(missing_ok=True)
+    def list(self) -> list[Voice]:
+        with self.lock:
+            return self._list()
+
+    def _resolve(self, voice_id: UUID | None) -> UUID:
+        if voice_id is not None:
+            return voice_id
+        voices = self._list()
+        if not voices:
+            raise FileNotFoundError
+        return voices[0].id
+
+    def read(self, voice_id: UUID | None = None) -> bytes:
+        with self.lock:
+            voice_id = self._resolve(voice_id)
+            if voice_id == LEGACY_VOICE_ID:
+                return self.legacy.read_bytes()
+            return (self.voices / str(voice_id) / "reference.wav").read_bytes()
+
+    def remove(self, voice_id: UUID | None = None) -> None:
+        with self.lock:
+            voice_id = self._resolve(voice_id)
+            if voice_id == LEGACY_VOICE_ID:
+                self.legacy.unlink()
+                return
+            with TemporaryDirectory(dir=self.directory.resolve(), prefix="removed-") as temp:
+                (self.voices / str(voice_id)).rename(Path(temp) / "voice")
 
     @contextmanager
     def snapshot(self, data: bytes):

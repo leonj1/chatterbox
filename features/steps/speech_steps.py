@@ -30,11 +30,20 @@ async def list_tools(url):
 @given('the operator uploaded the {name} reference recording')
 @when('the operator uploads the {name} reference recording')
 def upload_reference(context, name):
-    response = context.service.http.put(
-        "/reference", content=context.recordings[name],
+    response = context.service.http.post(
+        "/voices", params={"name": f"{name}.wav"}, content=context.recordings[name],
         headers={"Content-Type": "audio/wav", "Origin": context.service.url},
     )
-    assert response.status_code == 204, response.text
+    assert response.status_code == 201, response.text
+    voice = response.json()
+    assert voice["name"] == name
+    context.voice_ids[name] = voice["id"]
+
+
+@given('the service data directory contains a recording from the previous version')
+def save_legacy_reference(context):
+    (context.service.directory / "reference.wav").write_bytes(context.recordings["first"])
+    context.voice_ids["first"] = "00000000-0000-0000-0000-000000000000"
 
 
 @when('an MCP client connects to /mcp and lists tools')
@@ -141,7 +150,7 @@ def check_page(context):
     assert context.response.status_code == 200
     assert 'type="file"' in context.response.text
     assert 'accept=".wav,.m4a,audio/wav,audio/mp4,audio/m4a,audio/x-m4a"' in context.response.text
-    assert 'id="save" type="button"' in context.response.text
+    assert 'id="save"' not in context.response.text
     assert '<audio id="preview"' in context.response.text
 
 
@@ -150,6 +159,7 @@ def check_playground(context):
     assert context.response.status_code == 200
     assert context.response.headers["cache-control"] == "no-store"
     assert '<textarea id="transcript"' in context.response.text
+    assert context.response.text.index('<select id="voice"') < context.response.text.index('<textarea id="transcript"')
     assert 'Enter up to 5,000 characters' in context.response.text
     assert 'id="generate" type="button"' in context.response.text
     assert '>Generate audio</button>' in context.response.text
@@ -160,8 +170,21 @@ def check_playground(context):
 def submit_playground(context, text, path="/speech"):
     context.response = context.service.http.post(
         path, content=text.encode("utf-8"),
+        params=playground_voice_params(context),
         headers={"Content-Type": "text/plain; charset=UTF-8", "Origin": context.service.url},
     )
+
+
+@when('the Playground selects the {name} recording')
+def select_playground_voice(context, name):
+    voices = context.service.http.get("/voices").json()
+    voice_id = context.voice_ids[name]
+    assert any(voice["id"] == voice_id for voice in voices)
+    context.playground_voice = voice_id
+
+
+def playground_voice_params(context):
+    return {"voice": context.playground_voice} if context.playground_voice is not None else {}
 
 
 @when('the Playground submits a {length:d}-character transcript to {path}')
@@ -190,6 +213,7 @@ def start_speech_job(context, text):
     context.transcript = text
     response = context.service.http.post(
         "/speech/jobs", content=context.transcript.encode("utf-8"),
+        params=playground_voice_params(context),
         headers={"Content-Type": "text/plain; charset=UTF-8", "Origin": context.service.url},
     )
     assert response.status_code == 202, response.text
@@ -262,7 +286,12 @@ def check_playground_error(context, message):
 
 @then('the browser can retrieve the {name} recording for playback')
 def check_preview(context, name):
-    response = context.service.http.get("/reference")
+    voice_id = context.voice_ids[name]
+    voices = context.service.http.get("/voices")
+    assert voices.status_code == 200
+    assert voices.headers["cache-control"] == "no-store"
+    assert any(voice["id"] == voice_id for voice in voices.json())
+    response = context.service.http.get(f"/voices/{voice_id}")
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/wav"
     assert response.headers["cache-control"] == "no-store"
@@ -281,16 +310,18 @@ def m4a_recording(context, seconds):
 
 @when('the operator uploads an M4A recording of {seconds:d} seconds as {media_type}')
 def upload_m4a(context, seconds, media_type):
-    context.response = context.service.http.put(
-        "/reference", content=m4a_recording(context, seconds),
+    context.response = context.service.http.post(
+        "/voices", params={"name": "fixture.m4a"}, content=m4a_recording(context, seconds),
         headers={"Content-Type": media_type, "Origin": context.service.url},
     )
-    check_status(context, 204)
+    check_status(context, 201)
+    context.voice_ids["converted"] = context.response.json()["id"]
 
 
 @then('the saved recording plays as {seconds:d} seconds of PCM WAV')
 def check_converted_preview(context, seconds, tolerance=0):
-    response = context.service.http.get("/reference")
+    voice_id = context.voice_ids.get("converted")
+    response = context.service.http.get(f"/voices/{voice_id}" if voice_id else "/reference")
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/wav"
     check_pcm_wav(response.content)
@@ -318,10 +349,10 @@ def upload_m4a_with_stale_duration(context, seconds, reported):
     )
 
 
-@when('the operator attempts to replace it with malformed M4A audio')
+@when('the operator uploads malformed M4A audio')
 def upload_invalid_m4a(context):
-    context.response = context.service.http.put(
-        "/reference", content=b"Invalid M4A", headers={"Content-Type": "audio/mp4"},
+    context.response = context.service.http.post(
+        "/voices", content=b"Invalid M4A", headers={"Content-Type": "audio/mp4"},
     )
 
 
@@ -331,21 +362,28 @@ def restart_service(context):
     context.service.start()
 
 
-@when('the operator removes the reference recording')
+@when('the operator removes the default reference recording')
 def remove_reference(context):
     response = context.service.http.delete("/reference", headers={"Origin": context.service.url})
+    assert response.status_code == 204
+
+
+@when('the operator removes the {name} recording')
+def remove_saved_voice(context, name):
+    response = context.service.http.delete(f"/voices/{context.voice_ids[name]}")
     assert response.status_code == 204
 
 
 @then('no reference is available for playback')
 def check_missing(context):
     assert context.service.http.get("/reference").status_code == 404
+    assert context.service.http.get("/voices").json() == []
 
 
-@when('the operator uploads a {kind} replacement')
+@when('the operator uploads a {kind} WAV file')
 def upload_invalid(context, kind):
-    context.response = context.service.http.put(
-        "/reference", content=context.invalid_recordings[kind], headers={"Content-Type": "audio/wav"},
+    context.response = context.service.http.post(
+        "/voices", content=context.invalid_recordings[kind], headers={"Content-Type": "audio/wav"},
     )
 
 

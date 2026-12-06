@@ -3,35 +3,34 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Chatterbox · Reference voice</title>
-  <link rel="stylesheet" href="/static/style.css?v=2">
-  <script src="/static/voice.js?v=4" defer></script>
-  <script src="/static/playground.js?v=5" defer></script>
+  <title>Chatterbox · Voice Playground</title>
+  <link rel="stylesheet" href="/static/style.css?v=3">
+  <script src="/static/voice.js?v=5" defer></script>
+  <script src="/static/playground.js?v=6" defer></script>
 </head>
 <body>
   <main>
     <header>
       <p class="brand">Chatterbox</p>
-      <h1>Reference voice</h1>
-      <p>Upload a recording to set the voice Chatterbox uses in the Playground and for MCP requests.</p>
+      <h1>Reference voices</h1>
+      <p>Save recordings and choose a voice to try in the Playground.</p>
     </header>
 
     <div class="voice-controls">
       <section aria-labelledby="upload-title">
         <h2 id="upload-title">Upload a recording</h2>
-        <p id="recording-guide">Choose a PCM WAV or M4A up to 10 MiB. About 10 seconds of clear speech works well. Use a voice you have permission to use.</p>
+        <p id="recording-guide">Choose a PCM WAV or M4A up to 10 MiB to upload it automatically. About 10 seconds of clear speech works well. Use a voice you have permission to use.</p>
         <div class="upload-input">
           <label for="recording">Audio file</label>
           <input id="recording" type="file" accept=".wav,.m4a,audio/wav,audio/mp4,audio/m4a,audio/x-m4a" aria-describedby="recording-guide" disabled>
-          <button id="save" type="button" disabled>Upload recording</button>
         </div>
       </section>
 
-      <section aria-labelledby="active-title">
-        <h2 id="active-title">Active recording</h2>
-        <p id="active-state">Checking for a recording…</p>
-        <audio id="preview" aria-label="Active reference recording" controls hidden></audio>
-        <button id="remove" type="button" class="secondary" hidden>Remove recording</button>
+      <section aria-labelledby="preview-title">
+        <h2 id="preview-title">Reference playback</h2>
+        <p id="preview-state" role="status">Loading saved voices…</p>
+        <audio id="preview" aria-label="Selected reference recording" controls hidden></audio>
+        <button id="remove" type="button" class="secondary" hidden>Remove selected recording</button>
       </section>
     </div>
     <p id="feedback" role="status" aria-live="polite"></p>
@@ -39,9 +38,11 @@
     <section class="playground" aria-labelledby="playground-title">
       <h2 id="playground-title">Playground</h2>
       <div class="playground-input">
+        <label for="voice">Voice</label>
+        <select id="voice" disabled><option value="">Loading saved voices…</option></select>
         <label for="transcript">Text to speak</label>
         <textarea id="transcript" rows="3" aria-describedby="transcript-guide" required disabled>On Thursday, I took the train to the village. The air smelled fresh after the rain, and children splashed in puddles by the bridge. A bright blue boat drifted past the shore. We bought ripe peaches and warm bread, then watched the sun sink behind the quiet hills.</textarea>
-        <p id="transcript-guide">Enter up to 5,000 characters of English text. Generate audio uploads the selected file or uses the active recording above.</p>
+        <p id="transcript-guide">Enter up to 5,000 characters of English text.</p>
         <div class="playground-actions">
           <button id="generate" type="button" disabled>Generate audio</button>
           <button id="clear" type="button" class="secondary" disabled>Clear</button>
@@ -53,10 +54,10 @@
 
     <section class="connection" aria-labelledby="connection-title">
       <h2 id="connection-title">MCP connection</h2>
-      <p>Connect your MCP client over Streamable HTTP. Call <code>synthesize_speech</code> with the transcript in <code>text</code> to receive a WAV.</p>
+      <p>Connect over Streamable HTTP. Call <code>synthesize_speech</code> with <code>text</code> to receive a WAV using the most recently saved voice.</p>
       <code id="endpoint">/mcp</code>
     </section>
-    <noscript>Enable JavaScript to manage the reference recording and use the Playground.</noscript>
+    <noscript>Enable JavaScript to manage saved recordings and use the Playground.</noscript>
   </main>
 </body>
 </html>

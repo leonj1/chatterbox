@@ -18,7 +18,7 @@ from mcp.types import AudioContent
 from starlette.applications import Starlette
 from starlette.datastructures import MutableHeaders
 from starlette.requests import HTTPConnection, Request
-from starlette.responses import FileResponse, PlainTextResponse, Response
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -30,8 +30,15 @@ from .reference import (
     ReferenceDecoderUnavailable,
     ReferenceStore,
     ReferenceTooLarge,
+    Voice,
 )
-from .synthesis import ChatterboxSynthesizer, OmniVoiceSynthesizer, SynthesisError, SynthesisWorker
+from .synthesis import (
+    ChatterboxSynthesizer,
+    OmniVoiceSynthesizer,
+    SynthesisError,
+    SynthesisWorker,
+    VoiceNotFound,
+)
 
 WEB_ROOT = Path(__file__).with_name("web")
 AUDIO_HEADERS = {"X-Content-Type-Options": "nosniff"}
@@ -98,7 +105,7 @@ def create_app(
 
     @mcp.tool(structured_output=False)
     async def synthesize_speech(text: str) -> AudioContent:
-        """Speak an English transcript of 1–300 characters using the active reference recording."""
+        """Speak an English transcript of 1–300 characters using the most recently saved reference recording."""
         try:
             wav = await worker.synthesize(normalize_transcript(text, MAX_MCP_CHARACTERS))
         except (ValueError, SynthesisError) as exc:
@@ -127,7 +134,11 @@ def create_app(
         if isinstance(text, Response):
             return text
         try:
-            wav = await worker.synthesize(text)
+            wav = await worker.synthesize(text, selected_voice(request))
+        except ValueError:
+            return audio_error("Choose a saved voice ID.", 422)
+        except VoiceNotFound as exc:
+            return audio_error(str(exc), 404)
         except SynthesisError as exc:
             return audio_error(str(exc), 503)
         return Response(wav, media_type="audio/wav", headers=AUDIO_HEADERS)
@@ -137,7 +148,11 @@ def create_app(
         if isinstance(text, Response):
             return text
         try:
-            _, job = await worker.submit(text)
+            _, job = await worker.submit(text, selected_voice(request))
+        except ValueError:
+            return audio_error("Choose a saved voice ID.", 422)
+        except VoiceNotFound as exc:
+            return audio_error(str(exc), 404)
         except SynthesisError as exc:
             return audio_error(str(exc), 503)
 
@@ -184,16 +199,35 @@ def create_app(
             },
         )
 
+    async def manage_voices(request: Request) -> Response:
+        if request.method in ("GET", "HEAD"):
+            try:
+                voices = await to_thread.run_sync(reference.list)
+                return JSONResponse([voice_details(voice) for voice in voices], headers=AUDIO_HEADERS)
+            except OSError as exc:
+                return storage_error(exc)
+        return await upload_voice(request)
+
     async def manage_reference(request: Request) -> Response:
+        if request.method == "PUT":
+            return await upload_voice(request)
+        voice_id = request.path_params.get("voice_id")
         try:
             if request.method in ("GET", "HEAD"):
-                wav = await to_thread.run_sync(reference.read)
+                wav = await to_thread.run_sync(reference.read, voice_id)
                 return Response(wav, media_type="audio/wav", headers=AUDIO_HEADERS)
 
-            if request.method == "DELETE":
-                await to_thread.run_sync(reference.remove)
+            await to_thread.run_sync(reference.remove, voice_id)
+            return Response(status_code=204, headers=AUDIO_HEADERS)
+        except FileNotFoundError:
+            if request.method == "DELETE" and voice_id is None:
                 return Response(status_code=204, headers=AUDIO_HEADERS)
+            return audio_error("The reference recording is no longer available.", 404)
+        except OSError as exc:
+            return storage_error(exc)
 
+    async def upload_voice(request: Request) -> Response:
+        try:
             media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if media_type not in REFERENCE_MEDIA_TYPES:
                 return audio_error("Send a WAV (audio/wav) or M4A (audio/mp4) file.", 415)
@@ -203,12 +237,11 @@ def create_app(
                 if len(body) + len(chunk) > MAX_REFERENCE_BYTES:
                     raise ReferenceTooLarge()
                 body.extend(chunk)
-            await to_thread.run_sync(reference.replace, body, media_type)
-            return Response(status_code=204, headers=AUDIO_HEADERS)
-        except FileNotFoundError:
-            if request.method in ("GET", "HEAD"):
-                return audio_error("No reference recording is active.", 404)
-            return audio_error("Reference storage is unavailable. Check the service data directory.", 500)
+            name = request.query_params.get("name", "")
+            voice = await to_thread.run_sync(reference.add, body, media_type, name)
+            if request.method == "PUT":
+                return Response(status_code=204, headers=AUDIO_HEADERS)
+            return JSONResponse(voice_details(voice), status_code=201, headers=AUDIO_HEADERS)
         except ReferenceTooLarge as exc:
             return audio_error(str(exc), 413)
         except ReferenceDecoderUnavailable as exc:
@@ -217,8 +250,7 @@ def create_app(
             logger.warning("Reference upload rejected (%s, %d bytes): %s", media_type, len(body), exc)
             return audio_error(str(exc), 422)
         except OSError as exc:
-            logger.error("Reference storage failed (%s)", type(exc).__name__)
-            return audio_error("Reference storage is unavailable. Check the service data directory.", 500)
+            return storage_error(exc)
 
     mcp_app = mcp.streamable_http_app()
 
@@ -237,6 +269,8 @@ def create_app(
         routes=[
             Route("/", landing_page),
             Route("/reference", manage_reference, methods=["GET", "PUT", "DELETE"]),
+            Route("/voices", manage_voices, methods=["GET", "POST"]),
+            Route("/voices/{voice_id:uuid}", manage_reference, methods=["GET", "DELETE"]),
             Route("/speech", generate_speech, methods=["POST"]),
             Route("/speech/jobs", start_speech_job, methods=["POST"]),
             Route("/speech/jobs/{job_id:uuid}", get_speech_job, methods=["GET"]),
@@ -251,6 +285,20 @@ def create_app(
 
 def audio_error(message: str, status: int) -> Response:
     return PlainTextResponse(message, status_code=status, headers=AUDIO_HEADERS)
+
+
+def selected_voice(request: Request) -> UUID | None:
+    voice_id = request.query_params.get("voice")
+    return UUID(voice_id) if voice_id is not None else None
+
+
+def voice_details(voice: Voice) -> dict[str, str]:
+    return {"id": str(voice.id), "name": voice.name}
+
+
+def storage_error(exc: OSError) -> Response:
+    logger.error("Reference storage failed (%s)", type(exc).__name__)
+    return audio_error("Reference storage is unavailable. Check the service data directory.", 500)
 
 
 def http_origin(value: str) -> str:
@@ -283,10 +331,10 @@ def main() -> None:
 
     try:
         reference = ReferenceStore(args.data_dir)
-        if args.initial_reference and not reference.active.exists():
+        if args.initial_reference and not reference.list():
             media_type = "audio/mp4" if args.initial_reference.suffix.lower() == ".m4a" else WAV_MEDIA_TYPE
             with args.initial_reference.open("rb") as audio:
-                reference.replace(audio.read(MAX_REFERENCE_BYTES + 1), media_type)
+                reference.add(audio.read(MAX_REFERENCE_BYTES + 1), media_type, args.initial_reference.name)
     except (OSError, InvalidReference) as exc:
         parser.error(str(exc))
 

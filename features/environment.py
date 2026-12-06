@@ -85,6 +85,8 @@ def before_scenario(context, scenario):
     directory = Path(resources.enter_context(TemporaryDirectory()))
     context.renderer = Renderer()
     context.service = resources.enter_context(Service(directory, context.renderer))
+    context.voice_ids = {}
+    context.playground_voice = None
     context.recordings = {
         "first": pcm_wav(512, 6),
         "second": pcm_wav(1024, 7),
