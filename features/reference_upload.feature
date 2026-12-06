@@ -31,6 +31,21 @@ Feature: Manage the active reference recording on the landing page
       | 6       | audio/mp4   |
       | 30      | audio/x-m4a |
 
+  Scenario: Accept a nine-second M4A with stale duration metadata
+    When the operator uploads a 9-second M4A whose header reports 3 seconds
+    Then the HTTP response status is 204
+    And the saved recording contains approximately 9 seconds of playable PCM WAV
+    When the Playground submits the transcript "Hello from the recovered reference."
+    Then the Playground receives playable PCM WAV audio
+    And the renderer received the transcript "Hello from the recovered reference." and the converted recording
+
+  Scenario: Determine that an M4A is too long from its decoded audio
+    Given the operator uploaded the first reference recording
+    When the operator uploads a 31-second M4A whose header reports 9 seconds
+    Then the upload is rejected with HTTP 422
+    And the Playground error mentions "Found 31.000 seconds of audio."
+    And the browser can retrieve the first recording for playback
+
   Scenario Outline: Reject an M4A replacement that cannot be used
     Given the operator uploaded the first reference recording
     When the operator attempts to replace it with <kind> M4A audio

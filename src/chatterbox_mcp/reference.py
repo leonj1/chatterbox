@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import wave
@@ -29,7 +30,9 @@ class ReferenceDecoderUnavailable(InvalidReference):
 
 def check_duration(seconds: float) -> None:
     if not MIN_REFERENCE_SECONDS <= seconds <= MAX_REFERENCE_SECONDS:
-        raise InvalidReference("Choose a recording between 6 and 30 seconds long.")
+        raise InvalidReference(
+            f"Choose a recording between 6 and 30 seconds long. Found {seconds:.3f} seconds of audio."
+        )
 
 
 def validate_reference(data: bytes | bytearray) -> None:
@@ -41,11 +44,36 @@ def validate_reference(data: bytes | bytearray) -> None:
             width = audio.getsampwidth()
             if channels not in (1, 2) or width not in (1, 2, 3, 4) or not 8_000 <= rate <= 96_000:
                 raise InvalidReference("Use mono or stereo PCM WAV at 8–96 kHz and 8, 16, 24, or 32 bits per sample.")
-            check_duration(frames / rate)
             if len(audio.readframes(frames)) != frames * channels * width:
                 raise InvalidReference("The WAV file is incomplete. Export it again and retry.")
+            check_duration(frames / rate)
     except (wave.Error, EOFError) as exc:
         raise InvalidReference("Choose a valid, uncompressed PCM WAV file.") from exc
+
+
+def trim_aac_padding(data: bytes, track: dict) -> bytes:
+    if track.get("codec_name") != "aac":
+        return data
+    try:
+        duration = float(track["duration"])
+        sample_rate = int(track["sample_rate"])
+    except (KeyError, ValueError):
+        return data
+    if duration <= 0 or sample_rate <= 0:
+        return data
+
+    with wave.open(BytesIO(data), "rb") as audio:
+        rate = audio.getframerate()
+        # Use the reported duration only when it differs by at most one AAC frame.
+        extra_seconds = audio.getnframes() / rate - duration
+        if not 0 < extra_seconds <= 1024 / sample_rate:
+            return data
+        frames = audio.readframes(round(duration * rate))
+        output = BytesIO()
+        with wave.open(output, "wb") as trimmed:
+            trimmed.setparams(audio.getparams())
+            trimmed.writeframes(frames)
+        return output.getvalue()
 
 
 def convert_m4a(data: bytes | bytearray, directory: Path) -> bytes:
@@ -57,18 +85,17 @@ def convert_m4a(data: bytes | bytearray, directory: Path) -> bytes:
         try:
             probe = subprocess.run(
                 ["ffprobe", "-v", "error", *input_options, "-select_streams", "a:0",
-                 "-show_entries", "stream=duration", "-of", "csv=p=0", str(source)],
+                 "-show_entries", "stream=codec_name,sample_rate,duration", "-of", "json", str(source)],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=10,
             )
-            try:
-                duration = float(probe.stdout)
-            except ValueError as exc:
-                raise InvalidReference("Choose an M4A file with a readable audio track.") from exc
-            check_duration(duration)
-            # AAC can decode extra samples at the end. Trim to the audio track's duration.
+            tracks = json.loads(probe.stdout)["streams"]
+            if not tracks:
+                raise InvalidReference("Choose an M4A file with a readable audio track.")
+            # Measure decoded samples and stop once there is enough audio to reject a long file.
             subprocess.run(
                 ["ffmpeg", "-v", "error", "-nostdin", "-xerror", *input_options,
-                 "-threads", "1", "-i", str(source), "-map", "0:a:0", "-t", str(duration),
+                 "-threads", "1", "-i", str(source), "-map", "0:a:0", "-af", "asetpts=N/SR/TB",
+                 "-t", str(MAX_REFERENCE_SECONDS + 1),
                  "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le",
                  "-fs", str(MAX_REFERENCE_BYTES), str(target)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10,
@@ -77,7 +104,7 @@ def convert_m4a(data: bytes | bytearray, directory: Path) -> bytes:
             raise ReferenceDecoderUnavailable("Install FFmpeg and ffprobe on the server to upload M4A files.") from exc
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             raise InvalidReference("Could not read the M4A audio. Export it again and retry.") from exc
-        return target.read_bytes()
+        return trim_aac_padding(target.read_bytes(), tracks[0])
 
 
 class ReferenceStore:

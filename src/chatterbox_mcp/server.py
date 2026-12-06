@@ -214,6 +214,7 @@ def create_app(
         except ReferenceDecoderUnavailable as exc:
             return audio_error(str(exc), 503)
         except InvalidReference as exc:
+            logger.warning("Reference upload rejected (%s, %d bytes): %s", media_type, len(body), exc)
             return audio_error(str(exc), 422)
         except OSError as exc:
             logger.error("Reference storage failed (%s)", type(exc).__name__)

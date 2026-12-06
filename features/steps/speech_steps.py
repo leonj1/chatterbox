@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import struct
 import subprocess
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -288,14 +289,33 @@ def upload_m4a(context, seconds, media_type):
 
 
 @then('the saved recording plays as {seconds:d} seconds of PCM WAV')
-def check_converted_preview(context, seconds):
+def check_converted_preview(context, seconds, tolerance=0):
     response = context.service.http.get("/reference")
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/wav"
     check_pcm_wav(response.content)
     with wave.open(BytesIO(response.content), "rb") as wav:
-        assert wav.getnframes() == seconds * wav.getframerate()
+        actual = wav.getnframes() / wav.getframerate()
+        assert seconds <= actual <= seconds + tolerance, actual
     context.recordings["converted"] = response.content
+
+
+@then('the saved recording contains approximately {seconds:d} seconds of playable PCM WAV')
+def check_recovered_preview(context, seconds):
+    check_converted_preview(context, seconds, tolerance=0.025)
+
+
+@when('the operator uploads a {seconds:d}-second M4A whose header reports {reported:d} seconds')
+def upload_m4a_with_stale_duration(context, seconds, reported):
+    data = bytearray(m4a_recording(context, seconds))
+    # Change the media header duration while leaving the AAC packets intact.
+    media_header = data.index(b"mdhd")
+    assert data[media_header + 4] == 0, "The MP4 media header must use 32-bit fields"
+    time_scale = struct.unpack_from(">I", data, media_header + 16)[0]
+    struct.pack_into(">I", data, media_header + 20, time_scale * reported)
+    context.response = context.service.http.put(
+        "/reference", content=bytes(data), headers={"Content-Type": "audio/mp4"},
+    )
 
 
 @when('the operator attempts to replace it with {kind} M4A audio')
