@@ -45,6 +45,7 @@ checkpoints/
 .gradio
 .chatterbox-mcp/
 .venv/
+.qwen-worker/
 
 # Ignore generated sample .wav files
 **/*.wav
