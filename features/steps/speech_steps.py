@@ -318,11 +318,10 @@ def upload_m4a_with_stale_duration(context, seconds, reported):
     )
 
 
-@when('the operator attempts to replace it with {kind} M4A audio')
-def upload_invalid_m4a(context, kind):
-    data = b"Invalid M4A" if kind == "malformed" else m4a_recording(context, int(kind.split("-")[0]))
+@when('the operator attempts to replace it with malformed M4A audio')
+def upload_invalid_m4a(context):
     context.response = context.service.http.put(
-        "/reference", content=data, headers={"Content-Type": "audio/mp4"},
+        "/reference", content=b"Invalid M4A", headers={"Content-Type": "audio/mp4"},
     )
 
 

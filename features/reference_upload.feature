@@ -14,9 +14,14 @@ Feature: Manage the active reference recording on the landing page
     When the client calls synthesize_speech with the transcript "Hello from Chatterbox."
     Then the MCP tool returns an error mentioning "Upload a reference recording"
 
-  Scenario: Accept a 60-second WAV recording
-    When the operator uploads the 60-second reference recording
-    Then the browser can retrieve the 60-second recording for playback
+  Scenario Outline: Accept WAV recordings shorter and longer than the previous duration limits
+    When the operator uploads the <length> reference recording
+    Then the browser can retrieve the <length> recording for playback
+
+    Examples:
+      | length    |
+      | 5-second  |
+      | 75-second |
 
   Scenario Outline: Use an M4A upload for playback and speech synthesis
     Given the operator uploaded the first reference recording
@@ -32,9 +37,10 @@ Feature: Manage the active reference recording on the landing page
 
     Examples:
       | seconds | media_type  |
-      | 6       | audio/mp4   |
+      | 5       | audio/mp4   |
       | 31      | audio/mp4   |
-      | 60      | audio/x-m4a |
+      | 75      | audio/x-m4a |
+      | 225     | audio/mp4   |
 
   Scenario: Accept a nine-second M4A with stale duration metadata
     When the operator uploads a 9-second M4A whose header reports 3 seconds
@@ -44,24 +50,16 @@ Feature: Manage the active reference recording on the landing page
     Then the Playground receives playable PCM WAV audio
     And the renderer received the transcript "Hello from the recovered reference." and the converted recording
 
-  Scenario: Determine that an M4A is too long from its decoded audio
-    Given the operator uploaded the first reference recording
-    When the operator uploads a 61-second M4A whose header reports 9 seconds
-    Then the upload is rejected with HTTP 422
-    And the Playground error mentions "Choose a recording between 6 and 60 seconds long. Found 61.000 seconds of audio."
-    And the browser can retrieve the first recording for playback
+  Scenario: Keep the full audio of a long M4A with stale duration metadata
+    When the operator uploads a 75-second M4A whose header reports 9 seconds
+    Then the HTTP response status is 204
+    And the saved recording contains approximately 75 seconds of playable PCM WAV
 
-  Scenario Outline: Reject an M4A replacement that cannot be used
+  Scenario: Reject a malformed M4A replacement
     Given the operator uploaded the first reference recording
-    When the operator attempts to replace it with <kind> M4A audio
+    When the operator attempts to replace it with malformed M4A audio
     Then the upload is rejected with HTTP 422
     And the browser can retrieve the first recording for playback
-
-    Examples:
-      | kind      |
-      | malformed |
-      | 5-second  |
-      | 61-second |
 
   Scenario Outline: Reject an invalid replacement and keep the current recording
     Given the operator uploaded the first reference recording
@@ -72,8 +70,7 @@ Feature: Manage the active reference recording on the landing page
     Examples:
       | kind      | status |
       | malformed | 422    |
-      | short     | 422    |
-      | long      | 422    |
+      | empty     | 422    |
       | truncated | 422    |
       | oversized | 413    |
 

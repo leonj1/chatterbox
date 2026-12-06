@@ -8,8 +8,6 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 MAX_REFERENCE_BYTES = 10 * 1024 * 1024
-MIN_REFERENCE_SECONDS = 6
-MAX_REFERENCE_SECONDS = 60
 WAV_MEDIA_TYPE = "audio/wav"
 M4A_MEDIA_TYPES = frozenset({"audio/mp4", "audio/m4a", "audio/x-m4a"})
 REFERENCE_MEDIA_TYPES = M4A_MEDIA_TYPES | {WAV_MEDIA_TYPE}
@@ -28,14 +26,6 @@ class ReferenceDecoderUnavailable(InvalidReference):
     pass
 
 
-def check_duration(seconds: float) -> None:
-    if not MIN_REFERENCE_SECONDS <= seconds <= MAX_REFERENCE_SECONDS:
-        raise InvalidReference(
-            f"Choose a recording between {MIN_REFERENCE_SECONDS} and {MAX_REFERENCE_SECONDS} seconds long. "
-            f"Found {seconds:.3f} seconds of audio."
-        )
-
-
 def validate_reference(data: bytes | bytearray) -> None:
     try:
         with wave.open(BytesIO(data), "rb") as audio:
@@ -45,9 +35,10 @@ def validate_reference(data: bytes | bytearray) -> None:
             width = audio.getsampwidth()
             if channels not in (1, 2) or width not in (1, 2, 3, 4) or not 8_000 <= rate <= 96_000:
                 raise InvalidReference("Use mono or stereo PCM WAV at 8–96 kHz and 8, 16, 24, or 32 bits per sample.")
+            if not frames:
+                raise InvalidReference("Choose a recording that contains audio.")
             if len(audio.readframes(frames)) != frames * channels * width:
                 raise InvalidReference("The WAV file is incomplete. Export it again and retry.")
-            check_duration(frames / rate)
     except (wave.Error, EOFError) as exc:
         raise InvalidReference("Choose a valid, uncompressed PCM WAV file.") from exc
 
@@ -92,13 +83,10 @@ def convert_m4a(data: bytes | bytearray, directory: Path) -> bytes:
             tracks = json.loads(probe.stdout)["streams"]
             if not tracks:
                 raise InvalidReference("Choose an M4A file with a readable audio track.")
-            # Measure decoded samples and stop once there is enough audio to reject a long file.
             subprocess.run(
                 ["ffmpeg", "-v", "error", "-nostdin", "-xerror", *input_options,
                  "-threads", "1", "-i", str(source), "-map", "0:a:0", "-af", "asetpts=N/SR/TB",
-                 "-t", str(MAX_REFERENCE_SECONDS + 1),
-                 "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le",
-                 "-fs", str(MAX_REFERENCE_BYTES), str(target)],
+                 "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(target)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10,
             )
         except FileNotFoundError as exc:

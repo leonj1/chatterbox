@@ -79,7 +79,7 @@ pip install -e '.[mcp]'
 chatterbox-mcp
 ```
 
-Open `http://127.0.0.1:8000/` and upload a 6–60 second WAV or M4A file up to 10 MiB. WAV uploads must be mono or stereo PCM at 8–96 kHz. For M4A uploads, install `ffmpeg` and `ffprobe` on the server's PATH. The service converts M4A to WAV for playback and synthesis. About 10 seconds of clear speech works well. Use a voice you have permission to use.
+Open `http://127.0.0.1:8000/` and upload a WAV or M4A file up to 10 MiB. WAV uploads must be mono or stereo PCM at 8–96 kHz. For M4A uploads, install `ffmpeg` and `ffprobe` on the server's PATH. The service converts M4A to WAV for playback and synthesis. About 10 seconds of clear speech works well. Chatterbox Nano and Turbo require more than five seconds for synthesis. Use a voice you have permission to use.
 
 The page plays, replaces, and removes the recording. By default the service saves one active WAV in `.chatterbox-mcp/`. Use `--data-dir` to change the location or `--initial-reference voice.wav` or `--initial-reference voice.m4a` to seed an empty data directory at startup.
 
