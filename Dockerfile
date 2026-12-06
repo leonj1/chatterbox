@@ -1,7 +1,7 @@
 FROM python:3.12-slim-bookworm
 
 ENV HF_HOME=/data/huggingface \
-    OMP_NUM_THREADS=2 \
+    OMP_NUM_THREADS=8 \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app

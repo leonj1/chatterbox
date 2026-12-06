@@ -85,7 +85,7 @@ def create_app(
     capacity: int = 4,
 ) -> Starlette:
     reference = ReferenceStore(data_dir)
-    worker = SynthesisWorker(reference, render or ChatterboxSynthesizer("nano", "cpu"), capacity)
+    worker = SynthesisWorker(reference, render or OmniVoiceSynthesizer("cpu"), capacity)
     speech_jobs: dict[UUID, asyncio.Future[bytes]] = {}
     hosts = [f"{host}:{port}" for host in ("127.0.0.1", "localhost", "[::1]")]
     if port == 80:
@@ -99,7 +99,7 @@ def create_app(
         instructions="Upload a WAV or M4A reference recording at /, then call synthesize_speech with your transcript.",
         streamable_http_path="/mcp",
         stateless_http=True,
-        json_response=True,
+        json_response=False,  # Stream keep-alives while CPU synthesis runs.
         transport_security=security,
         max_request_body_size=32 * 1024,
     )
@@ -325,14 +325,15 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--data-dir", type=Path, default=Path(".chatterbox-mcp"))
     parser.add_argument("--initial-reference", type=Path, help="Load this WAV or M4A if no recording is saved")
-    parser.add_argument("--model", choices=["nano", "turbo", "omnivoice"], default="nano")
+    parser.add_argument("--model", choices=["omnivoice", "nano", "turbo"], default="omnivoice",
+                        help="Speech engine (default: %(default)s)")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--origin", type=http_origin, action="append", default=[], help="Allow this reverse proxy origin")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
     if args.model == "omnivoice" and find_spec("omnivoice") is None:
-        parser.error("Install OmniVoice support with pip install -e '.[mcp,omnivoice]'.")
+        parser.error("Install or update the server dependencies with pip install -e '.[mcp]'.")
 
     try:
         reference = ReferenceStore(args.data_dir)
