@@ -58,3 +58,22 @@ Feature: Synthesize speech through the Qwen GPU worker
     And the browser starts a speech job with the transcript "Synthesis is available again."
     And the Qwen worker receives the first recording and returns audio
     Then the speech job returns playable PCM WAV audio
+
+  Scenario: Return the voice similarity score with the Playground WAV
+    Given a Qwen worker that supports voice similarity connects
+    And the operator uploaded the first reference recording
+    And the operator uploaded the second reference recording
+    When the Playground selects the first recording
+    And the browser starts a speech job with the transcript "Compare with the selected voice."
+    And the scoring worker receives the first recording and returns audio with a score of 82
+    Then a HEAD request can check that the speech job is ready
+    And the speech job returns playable PCM WAV audio
+    And the audio response includes a voice similarity score of 82
+    When the browser starts a speech job with the transcript "The scoring pass fails."
+    And the scoring worker reuses the first recording and returns audio without a score
+    Then the speech job returns playable PCM WAV audio
+    And the audio response omits the voice similarity score
+    When an MCP client starts a call with the transcript "Generate without scoring."
+    And the scoring worker receives the second recording and returns audio without scoring
+    Then the MCP call finishes
+    And the call returns one playable PCM WAV audio block with MIME type audio/wav

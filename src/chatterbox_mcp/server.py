@@ -39,6 +39,7 @@ from .synthesis import (
     ChatterboxSynthesizer,
     OmniVoiceSynthesizer,
     SynthesisError,
+    SynthesisResult,
     SynthesisWorker,
     VoiceNotFound,
 )
@@ -93,7 +94,7 @@ def create_app(
         render_remote=qwen.render if qwen else None,
     )
     speech_job_headers = {**AUDIO_HEADERS, "X-Speech-Engine": "qwen3-tts-gpu"} if qwen else AUDIO_HEADERS
-    speech_jobs: dict[UUID, asyncio.Task[bytes]] = {}
+    speech_jobs: dict[UUID, asyncio.Task[SynthesisResult]] = {}
     hosts = [f"{host}:{port}" for host in ("127.0.0.1", "localhost", "[::1]")]
     if port == 80:
         hosts = ["127.0.0.1", "localhost", "[::1]"] + hosts
@@ -156,7 +157,7 @@ def create_app(
         if isinstance(text, Response):
             return text
         try:
-            job = await worker.submit(text, selected_voice(request))
+            job = await worker.submit(text, selected_voice(request), score_voice=True)
         except ValueError:
             return audio_error("Choose a saved voice ID.", 422)
         except VoiceNotFound as exc:
@@ -172,7 +173,7 @@ def create_app(
         job_id = uuid4()
         speech_jobs[job_id] = job
 
-        def expire_result(finished: asyncio.Future[bytes]) -> None:
+        def expire_result(finished: asyncio.Future[SynthesisResult]) -> None:
             if job_id in speech_jobs:
                 finished.get_loop().call_later(SPEECH_RESULT_TTL, speech_jobs.pop, job_id, None)
 
@@ -192,10 +193,13 @@ def create_app(
         if request.method == "GET":
             del speech_jobs[job_id]
         try:
-            wav = job.result()
+            result = job.result()
         except SynthesisError as exc:
             return audio_error(str(exc), 503)
-        return Response(wav, media_type="audio/wav", headers=speech_job_headers)
+        headers = speech_job_headers
+        if result.voice_similarity is not None:
+            headers = {**headers, "X-Voice-Similarity": str(result.voice_similarity)}
+        return Response(result.wav, media_type="audio/wav", headers=headers)
 
     async def healthcheck(request: Request) -> Response:
         headers = {"X-Qwen-Worker": "connected" if qwen.connected else "offline"} if qwen else None
@@ -369,7 +373,7 @@ def main() -> None:
     )
     uvicorn.run(
         app, host=args.host, port=args.port, workers=1, access_log=False,
-        ws="websockets", ws_max_size=MAX_AUDIO_BYTES, ws_max_queue=1, ws_per_message_deflate=False,
+        ws="websockets", ws_max_size=MAX_AUDIO_BYTES + 1, ws_max_queue=1, ws_per_message_deflate=False,
     )
 
 

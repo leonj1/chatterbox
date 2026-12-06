@@ -4,6 +4,7 @@ import re
 import wave
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from uuid import UUID
@@ -40,6 +41,12 @@ class VoiceNotFound(SynthesisError):
     pass
 
 
+@dataclass(frozen=True)
+class SynthesisResult:
+    wav: bytes
+    voice_similarity: int | None = None
+
+
 class SynthesisWorker:
     def __init__(
         self,
@@ -47,7 +54,7 @@ class SynthesisWorker:
         render: Callable[[str, Path], bytes],
         capacity: int,
         *,
-        render_remote: Callable[[str, bytes], Awaitable[bytes]] | None = None,
+        render_remote: Callable[[str, bytes, bool], Awaitable[SynthesisResult]] | None = None,
     ):
         self.reference = reference
         self.render = render
@@ -56,20 +63,23 @@ class SynthesisWorker:
         self.pending = 0
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="chatterbox")
         self.lock = asyncio.Lock()
-        self.jobs: set[asyncio.Task[bytes]] = set()
+        self.jobs: set[asyncio.Task[SynthesisResult]] = set()
         self.active: asyncio.Task | None = None
 
     async def synthesize(self, text: str, voice_id: UUID | None = None) -> bytes:
         job = await self.submit(text, voice_id)
         try:
-            return await asyncio.shield(job)
+            result = await asyncio.shield(job)
+            return result.wav
         except asyncio.CancelledError:
             # A queued call can be skipped, but a running call still owns its slot.
             if job is not self.active:
                 job.cancel()
             raise
 
-    async def submit(self, text: str, voice_id: UUID | None = None) -> asyncio.Task[bytes]:
+    async def submit(
+        self, text: str, voice_id: UUID | None = None, *, score_voice: bool = False,
+    ) -> asyncio.Task[SynthesisResult]:
         if self.pending >= self.capacity:
             raise SynthesisError("The synthesis queue is full. Retry when a request finishes.")
         self.pending += 1
@@ -78,22 +88,23 @@ class SynthesisWorker:
         except BaseException:
             self.pending -= 1
             raise
-        job = asyncio.create_task(self._run(text, reference))
+        job = asyncio.create_task(self._run(text, reference, score_voice))
         self.jobs.add(job)
         job.add_done_callback(self._finished)
         return job
 
-    async def _run(self, text: str, reference: bytes) -> bytes:
+    async def _run(self, text: str, reference: bytes, score_voice: bool) -> SynthesisResult:
         async with self.lock:
             self.active = asyncio.current_task()
             try:
                 if self.render_remote is not None:
-                    return await self.render_remote(text, reference)
-                return await asyncio.get_running_loop().run_in_executor(self.executor, self._render, text, reference)
+                    return await self.render_remote(text, reference, score_voice)
+                wav = await asyncio.get_running_loop().run_in_executor(self.executor, self._render, text, reference)
+                return SynthesisResult(wav)
             finally:
                 self.active = None
 
-    def _finished(self, future: asyncio.Task[bytes]) -> None:
+    def _finished(self, future: asyncio.Task[SynthesisResult]) -> None:
         self.jobs.discard(future)
         self.pending -= 1
         if not future.cancelled():

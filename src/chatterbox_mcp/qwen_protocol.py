@@ -7,6 +7,7 @@ WORKER_PATH = "/internal/qwen-worker"
 MAX_PLAYGROUND_CHARACTERS = 5_000
 MAX_TRANSCRIPT_BYTES = 4 * MAX_PLAYGROUND_CHARACTERS
 MAX_AUDIO_BYTES = 64 * 1024 * 1024
+MAX_VOICE_EXCERPT_SECONDS = 30
 TRANSCRIPT_SIZE = Struct("!I")
 MAX_REQUEST_BYTES = TRANSCRIPT_SIZE.size + MAX_TRANSCRIPT_BYTES + MAX_REFERENCE_BYTES
 RENDER_ERROR = "synthesis failed"
@@ -15,6 +16,10 @@ RENDER_ERROR = "synthesis failed"
 REFERENCE_CACHE_PROTOCOL = "qwen-reference-cache-v1"
 REFERENCE_MISS = "reference missing"
 REFERENCE_DIGEST_BYTES = sha256().digest_size
+# v2 keeps the reference cache and prefixes each request with a scoring flag.
+# If requested, the response starts with a score byte before the WAV.
+VOICE_SIMILARITY_PROTOCOL = "qwen-voice-similarity-v2"
+SIMILARITY_UNAVAILABLE = 255
 
 
 def pack_request(text: str, reference: bytes) -> bytes:

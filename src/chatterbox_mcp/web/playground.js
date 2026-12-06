@@ -7,6 +7,7 @@
   const progressSteps = Array.from(progressPanel.querySelectorAll('li'));
   const feedback = document.querySelector('#playground-feedback');
   const audio = document.querySelector('#playground-audio');
+  const similarity = document.querySelector('#playground-similarity');
   const maxCharacters = 5000;
   const generationTimeoutMs = 30 * 60 * 1000;
   const qwenGpuEngine = 'qwen3-tts-gpu';
@@ -27,6 +28,8 @@
 
   function clearAudio() {
     progressPanel.hidden = true;
+    similarity.hidden = true;
+    similarity.textContent = '';
     if (audio.hasAttribute('src')) {
       URL.revokeObjectURL(audio.src);
       audio.removeAttribute('src');
@@ -75,6 +78,7 @@
     return {
       wav: await response.blob(),
       usedQwenGpu: response.headers.get('x-speech-engine') === qwenGpuEngine,
+      voiceSimilarity: response.headers.get('x-voice-similarity'),
     };
   }
 
@@ -139,12 +143,18 @@
     setStage(0);
     const deadline = AbortSignal.timeout(generationTimeoutMs);
     try {
-      const { wav, usedQwenGpu } = await requestAudio(text, selectedVoiceId, deadline, setStage);
+      const { wav, usedQwenGpu, voiceSimilarity } = await requestAudio(text, selectedVoiceId, deadline, setStage);
       if (requestVoiceVersion === voiceVersion) {
         audio.src = URL.createObjectURL(wav);
         audio.hidden = false;
         setStage(progressSteps.length);
         report(usedQwenGpu ? 'Audio ready to play. Generated with Qwen3-TTS on GPU.' : 'Audio ready to play.');
+        if (usedQwenGpu) {
+          similarity.hidden = false;
+          similarity.textContent = voiceSimilarity === null
+            ? 'Voice similarity unavailable.'
+            : `Voice similarity to selected reference: ${voiceSimilarity}/100`;
+        }
       }
     } catch (error) {
       if (requestVoiceVersion === voiceVersion) {

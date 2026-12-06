@@ -5,6 +5,7 @@ import os
 from collections import OrderedDict
 from hashlib import sha256
 from io import BytesIO
+from math import isfinite
 from urllib.parse import urlsplit
 
 from websockets.asyncio.client import connect
@@ -13,9 +14,12 @@ from websockets.exceptions import ConnectionClosed
 from .qwen_protocol import (
     MAX_AUDIO_BYTES,
     MAX_REQUEST_BYTES,
+    MAX_VOICE_EXCERPT_SECONDS,
     REFERENCE_CACHE_PROTOCOL,
     REFERENCE_MISS,
     RENDER_ERROR,
+    SIMILARITY_UNAVAILABLE,
+    VOICE_SIMILARITY_PROTOCOL,
     WORKER_PATH,
     unpack_request,
 )
@@ -65,18 +69,41 @@ class QwenSynthesizer:
                 audio.write(samples)
         return output.getvalue()
 
+    def voice_similarity(self, wav: bytes, prompt) -> int | None:
+        import soundfile as sf
+        import torch
+
+        with sf.SoundFile(BytesIO(wav)) as audio:
+            samples = audio.read(MAX_VOICE_EXCERPT_SECONDS * audio.samplerate, dtype="float32")
+            if not samples.any():
+                return None
+            generated = self.model.model.extract_speaker_embedding(samples, audio.samplerate).float()
+        reference = prompt[0].ref_spk_embedding.float()
+        similarity = (torch.dot(reference, generated) / (reference.norm() * generated.norm())).item()
+        if not isfinite(similarity):
+            return None
+        return round(100 * min(1.0, max(0.0, similarity)))
+
 
 async def run_worker(url: str, token: str, render: QwenSynthesizer) -> None:
     prompts = OrderedDict()
     async for socket in connect(
-        url, additional_headers={"Authorization": f"Bearer {token}"}, subprotocols=[REFERENCE_CACHE_PROTOCOL],
+        url, additional_headers={"Authorization": f"Bearer {token}"},
+        subprotocols=[VOICE_SIMILARITY_PROTOCOL, REFERENCE_CACHE_PROTOCOL],
         max_size=MAX_REQUEST_BYTES, max_queue=1, compression=None, logger=logger,
     ):
-        cache_enabled = socket.subprotocol == REFERENCE_CACHE_PROTOCOL
+        cache_enabled = socket.subprotocol is not None
+        similarity_enabled = socket.subprotocol == VOICE_SIMILARITY_PROTOCOL
         logger.info("Connected to the synthesis service")
         try:
             async for message in socket:
                 try:
+                    score_voice = False
+                    if similarity_enabled:
+                        if not isinstance(message, bytes) or message[:1] not in (b"\x00", b"\x01"):
+                            raise ValueError("Invalid voice similarity flag.")
+                        score_voice = bool(message[0])
+                        message = message[1:]
                     text, voice = unpack_request(message, cache_enabled=cache_enabled)
                 except ValueError:
                     await socket.close(code=1002)
@@ -102,7 +129,15 @@ async def run_worker(url: str, token: str, render: QwenSynthesizer) -> None:
                     result = await asyncio.to_thread(render, text, prompt)
                 except Exception as exc:
                     logger.error("Qwen synthesis failed (%s)", type(exc).__name__)
-                    result = RENDER_ERROR
+                    await socket.send(RENDER_ERROR)
+                    continue
+                if score_voice:
+                    score = None
+                    try:
+                        score = await asyncio.to_thread(render.voice_similarity, result, prompt)
+                    except Exception as exc:
+                        logger.warning("Qwen voice similarity failed (%s)", type(exc).__name__)
+                    result = bytes([SIMILARITY_UNAVAILABLE if score is None else score]) + result
                 await socket.send(result)
         except ConnectionClosed:
             pass

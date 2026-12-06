@@ -15,7 +15,15 @@ from mcp.types import AudioContent, TextContent
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import connect
 
-from chatterbox_mcp.qwen_protocol import REFERENCE_CACHE_PROTOCOL, REFERENCE_MISS, RENDER_ERROR, WORKER_PATH, unpack_request
+from chatterbox_mcp.qwen_protocol import (
+    REFERENCE_CACHE_PROTOCOL,
+    REFERENCE_MISS,
+    RENDER_ERROR,
+    SIMILARITY_UNAVAILABLE,
+    VOICE_SIMILARITY_PROTOCOL,
+    WORKER_PATH,
+    unpack_request,
+)
 
 
 async def call_tool(url, text):
@@ -300,6 +308,16 @@ def attach_caching_qwen_worker(context):
     context.add_cleanup(context.qwen_worker.close)
 
 
+@given('a Qwen worker that supports voice similarity connects')
+def attach_scoring_qwen_worker(context):
+    context.qwen_worker = connect_qwen_worker(
+        context, context.service.qwen_worker_token,
+        subprotocols=[VOICE_SIMILARITY_PROTOCOL, REFERENCE_CACHE_PROTOCOL],
+    )
+    assert context.qwen_worker.subprotocol == VOICE_SIMILARITY_PROTOCOL
+    context.add_cleanup(context.qwen_worker.close)
+
+
 @when('the Qwen worker disconnects')
 def close_qwen_worker(context):
     context.qwen_worker.close()
@@ -335,6 +353,34 @@ def reply_from_caching_qwen_worker(context, status, name):
     worker.send(context.generated_wav)
 
 
+@when('the scoring worker receives the {name} recording and returns audio with a score of {score:d}')
+def return_voice_similarity(context, name, score):
+    reply_from_scoring_qwen_worker(context, name, cache_miss=True, score=score)
+
+
+@when('the scoring worker receives the {name} recording and returns audio without scoring')
+def skip_voice_similarity(context, name):
+    reply_from_scoring_qwen_worker(context, name, cache_miss=True, score=None)
+
+
+@when('the scoring worker reuses the {name} recording and returns audio without a score')
+def return_voice_similarity_unavailable(context, name):
+    reply_from_scoring_qwen_worker(context, name, cache_miss=False, score=SIMILARITY_UNAVAILABLE)
+
+
+def reply_from_scoring_qwen_worker(context, name, *, cache_miss, score):
+    worker = context.qwen_worker
+    recording = context.recordings[name]
+    message = worker.recv(timeout=5)
+    assert message[0] == (score is not None)
+    assert unpack_request(message[1:], cache_enabled=True) == (context.transcript, sha256(recording).digest())
+    if cache_miss:
+        worker.send(REFERENCE_MISS)
+        assert worker.recv(timeout=5) == recording
+    prefix = bytes([score]) if score is not None else b''
+    worker.send(prefix + context.generated_wav)
+
+
 @when('an MCP client starts a call with the transcript "{text}"')
 def start_qwen_tool_call(context, text):
     context.transcript = text
@@ -355,6 +401,16 @@ def check_speech_job_audio(context):
         "qwen3-tts-gpu" if context.service.qwen_worker_token else None
     )
     check_playground_audio(context)
+
+
+@then('the audio response includes a voice similarity score of {score:d}')
+def check_voice_similarity(context, score):
+    assert context.response.headers['x-voice-similarity'] == str(score)
+
+
+@then('the audio response omits the voice similarity score')
+def check_voice_similarity_unavailable(context):
+    assert 'x-voice-similarity' not in context.response.headers
 
 
 @then('the speech job result cannot be fetched again')

@@ -8,18 +8,26 @@ from secrets import compare_digest
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from .qwen_protocol import MAX_AUDIO_BYTES, REFERENCE_CACHE_PROTOCOL, REFERENCE_MISS, RENDER_ERROR, pack_request
-from .synthesis import SynthesisError
+from .qwen_protocol import (
+    MAX_AUDIO_BYTES,
+    MAX_VOICE_EXCERPT_SECONDS,
+    REFERENCE_CACHE_PROTOCOL,
+    REFERENCE_MISS,
+    RENDER_ERROR,
+    SIMILARITY_UNAVAILABLE,
+    VOICE_SIMILARITY_PROTOCOL,
+    pack_request,
+)
+from .synthesis import SynthesisError, SynthesisResult
 
 logger = logging.getLogger(__name__)
 OFFLINE = "The Qwen GPU worker is offline. Try again once it reconnects."
 RENDER_TIMEOUT = 20 * 60
-MAX_REFERENCE_SECONDS = 30
 
 
 def reference_excerpt(wav: bytes) -> bytes:
     with wave.open(BytesIO(wav), "rb") as source:
-        frames = MAX_REFERENCE_SECONDS * source.getframerate()
+        frames = MAX_VOICE_EXCERPT_SECONDS * source.getframerate()
         if source.getnframes() <= frames:
             return wav
         output = BytesIO()
@@ -34,8 +42,9 @@ class QwenConnection:
         self.authorization = f"Bearer {token}".encode()
         self.socket: WebSocket | None = None
         self.connected = False
-        self.cache_enabled = False
-        self.result: asyncio.Future[bytes] | None = None
+        self.protocol: str | None = None
+        self.result: asyncio.Future[SynthesisResult] | None = None
+        self.expect_similarity = False
         self.pending_reference: bytes | None = None
 
     async def listen(self, socket: WebSocket) -> None:
@@ -46,8 +55,12 @@ class QwenConnection:
 
         self.socket = socket
         try:
-            self.cache_enabled = REFERENCE_CACHE_PROTOCOL in socket.scope.get("subprotocols", ())
-            await socket.accept(subprotocol=REFERENCE_CACHE_PROTOCOL if self.cache_enabled else None)
+            offered = socket.scope.get("subprotocols", ())
+            self.protocol = next(
+                (protocol for protocol in (VOICE_SIMILARITY_PROTOCOL, REFERENCE_CACHE_PROTOCOL) if protocol in offered),
+                None,
+            )
+            await socket.accept(subprotocol=self.protocol)
             self.connected = True
             logger.info("Qwen GPU worker connected")
             while True:
@@ -58,18 +71,18 @@ class QwenConnection:
                 if result is None or result.done():
                     await socket.close(code=1002)
                     break
-                wav = message.get("bytes")
                 if message.get("text") == REFERENCE_MISS and self.pending_reference is not None:
                     reference = self.pending_reference
                     self.pending_reference = None
                     await socket.send_bytes(reference)
                 elif message.get("text") == RENDER_ERROR:
                     result.set_exception(SynthesisError("Qwen synthesis failed. Check the GPU worker log and retry."))
-                elif wav and len(wav) <= MAX_AUDIO_BYTES and wav[:4] == b"RIFF" and wav[8:12] == b"WAVE":
-                    result.set_result(wav)
                 else:
-                    await socket.close(code=1002)
-                    break
+                    try:
+                        result.set_result(self.read_result(message.get("bytes") or b""))
+                    except ValueError:
+                        await socket.close(code=1002)
+                        break
         except (OSError, WebSocketDisconnect):
             pass
         finally:
@@ -79,7 +92,20 @@ class QwenConnection:
                 self.result.set_exception(SynthesisError(OFFLINE))
             logger.info("Qwen GPU worker disconnected")
 
-    async def render(self, text: str, reference: bytes) -> bytes:
+    def read_result(self, payload: bytes) -> SynthesisResult:
+        score = None
+        wav = payload
+        if self.expect_similarity and payload:
+            score, wav = payload[0], payload[1:]
+            if score == SIMILARITY_UNAVAILABLE:
+                score = None
+            elif score > 100:
+                raise ValueError("Invalid voice similarity score.")
+        if len(wav) > MAX_AUDIO_BYTES or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+            raise ValueError("Invalid WAV result.")
+        return SynthesisResult(wav, score)
+
+    async def render(self, text: str, reference: bytes, score_voice: bool = False) -> SynthesisResult:
         socket = self.socket
         if not self.connected or socket is None:
             raise SynthesisError(OFFLINE)
@@ -87,12 +113,16 @@ class QwenConnection:
             excerpt = reference_excerpt(reference)
         except (wave.Error, EOFError) as exc:
             raise SynthesisError("Could not read the saved WAV reference. Upload the recording again.") from exc
-        request = pack_request(text, sha256(excerpt).digest() if self.cache_enabled else excerpt)
+        cache_enabled = self.protocol is not None
+        request = pack_request(text, sha256(excerpt).digest() if cache_enabled else excerpt)
+        self.expect_similarity = score_voice and self.protocol == VOICE_SIMILARITY_PROTOCOL
+        if self.protocol == VOICE_SIMILARITY_PROTOCOL:
+            request = bytes([self.expect_similarity]) + request
         result = asyncio.get_running_loop().create_future()
         self.result = result
-        self.pending_reference = excerpt if self.cache_enabled else None
+        self.pending_reference = excerpt if cache_enabled else None
 
-        async def exchange() -> bytes:
+        async def exchange() -> SynthesisResult:
             await socket.send_bytes(request)
             return await asyncio.shield(result)
 
@@ -109,6 +139,7 @@ class QwenConnection:
         finally:
             self.result = None
             self.pending_reference = None
+            self.expect_similarity = False
             if result.done():
                 result.exception()
             else:
