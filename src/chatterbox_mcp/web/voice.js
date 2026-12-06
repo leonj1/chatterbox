@@ -67,28 +67,38 @@ recording.addEventListener('change', () => {
   setBusy(false);
 });
 
-async function uploadRecording() {
+async function uploadRecording(report = message) {
   const file = recording.files[0];
   if (!file) return false;
+  message('');
   const mediaType = uploadTypes.get(file.name.toLowerCase().split('.').pop());
   if (!mediaType) {
-    message('Choose a WAV or M4A file.', true);
+    report('Choose a WAV or M4A file.', true);
     return false;
   }
   if (file.size > maxBytes) {
-    message('Choose a WAV or M4A file of 10 MiB or less.', true);
+    report('Choose a WAV or M4A file of 10 MiB or less.', true);
     return false;
   }
   const replaced = Boolean(previewUrl);
   setBusy(true);
-  message('Uploading recording…');
+  report('Uploading the selected recording…');
   try {
     const response = await fetch(referencePath, {
       method: 'PUT',
       headers: { 'Content-Type': mediaType },
       body: file,
     });
-    if (!response.ok) throw new Error(await response.text());
+    if (response.status !== 204) {
+      const detail = !response.ok && response.headers.get('content-type')?.startsWith('text/plain')
+        ? (await response.text()).trim()
+        : '';
+      const fallback = response.ok
+        ? 'The server did not confirm the upload. Reload the page and try again.'
+        : `Upload failed (HTTP ${response.status}). Try again.`;
+      report(detail || fallback, true);
+      return false;
+    }
     recording.value = '';
     referenceChanged();
     message(replaced ? 'Recording replaced.' : 'Recording uploaded.');
@@ -99,15 +109,15 @@ async function uploadRecording() {
       activeState.textContent = 'Could not load the saved recording. Reload the page to try again.';
     }
     return true;
-  } catch (error) {
-    message(error.message || 'Upload failed. Try again.', true);
+  } catch {
+    report('Could not reach the server to upload the recording. Check your connection and try again.', true);
     return false;
   } finally {
     setBusy(false);
   }
 }
 
-save.addEventListener('click', uploadRecording);
+save.addEventListener('click', () => uploadRecording());
 
 remove.addEventListener('click', async () => {
   setBusy(true);

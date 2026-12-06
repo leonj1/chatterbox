@@ -93,13 +93,7 @@
     }
 
     clearAudio();
-    if (recording.files.length) {
-      report('Uploading the selected recording…');
-      if (!await uploadRecording()) {
-        report('Could not use the selected recording. See the upload message above.', true);
-        return;
-      }
-    }
+    if (recording.files.length && !await uploadRecording(report)) return;
 
     const requestReferenceVersion = referenceVersion;
     generating = true;
