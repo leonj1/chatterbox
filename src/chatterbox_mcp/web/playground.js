@@ -2,6 +2,7 @@
   const transcript = document.querySelector('#transcript');
   const generate = document.querySelector('#generate');
   const clear = document.querySelector('#clear');
+  const progress = document.querySelector('#playground-progress');
   const feedback = document.querySelector('#playground-feedback');
   const audio = document.querySelector('#playground-audio');
   const maxCharacters = 5000;
@@ -13,7 +14,6 @@
     const busy = generating || updatingVoices;
     transcript.readOnly = busy;
     generate.disabled = busy || !transcript.value.trim();
-    generate.textContent = generating ? 'Generating…' : 'Generate audio';
     clear.disabled = busy || !transcript.value;
   }
 
@@ -37,28 +37,34 @@
       : 'Could not generate audio. Try again.');
   }
 
-  async function requestAudio(text, voice, deadline) {
+  async function requestAudio(text, voice, deadline, setStage) {
     const query = new URLSearchParams({ voice });
-    let response = await fetch(`/speech/jobs?${query}`, {
+    const job = await fetch(`/speech/jobs?${query}`, {
       method: 'POST',
       cache: 'no-store',
       headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
       body: text,
       signal: AbortSignal.any([deadline, AbortSignal.timeout(30000)]),
     });
-    if (response.status !== 202) throw await responseError(response);
-    const result = response.headers.get('location');
+    if (job.status !== 202) throw await responseError(job);
+    const result = job.headers.get('location');
     if (!result?.startsWith('/speech/jobs/')) {
       throw new Error('Could not find the audio result. Try again.');
     }
+    setStage(1);
+    const fetchResult = method => fetch(result, {
+      method,
+      cache: 'no-store',
+      signal: AbortSignal.any([deadline, AbortSignal.timeout(60000)]),
+    });
+    let status;
     do {
       await new Promise(resolve => setTimeout(resolve, 1000));
-      response = await fetch(result, {
-        cache: 'no-store',
-        signal: AbortSignal.any([deadline, AbortSignal.timeout(60000)]),
-      });
-    } while (response.status === 202);
+      status = await fetchResult('HEAD');
+    } while (status.status === 202);
 
+    if (status.ok) setStage(2);
+    const response = await fetchResult('GET');
     if (!response.ok || !response.headers.get('content-type')?.startsWith('audio/wav')) {
       throw await responseError(response);
     }
@@ -83,6 +89,7 @@
     if (lastVoiceVersion !== voiceVersion) {
       lastVoiceVersion = voiceVersion;
       clearAudio();
+      progress.hidden = true;
       report(generating ? 'Voice changed. Generate again when the current request finishes.' : '');
     }
     updateControls();
@@ -103,14 +110,25 @@
 
     clearAudio();
     const requestVoiceVersion = voiceVersion;
+    const stages = [
+      'Sending request…',
+      length > 300 ? 'Generating audio… Long transcripts can take several minutes.' : 'Generating audio…',
+      'Downloading audio…',
+    ];
+    function setStage(step) {
+      if (requestVoiceVersion !== voiceVersion) return;
+      progress.value = step;
+      progress.setAttribute('aria-valuetext', stages[step]);
+      progress.hidden = false;
+      report(stages[step]);
+    }
+
     generating = true;
     updateControls();
-    report(length > 300
-      ? 'Generating audio… Long transcripts can take several minutes.'
-      : 'Generating audio…');
+    setStage(0);
     const deadline = AbortSignal.timeout(generationTimeoutMs);
     try {
-      const wav = await requestAudio(text, selectedVoiceId, deadline);
+      const wav = await requestAudio(text, selectedVoiceId, deadline, setStage);
       if (requestVoiceVersion === voiceVersion) {
         audio.src = URL.createObjectURL(wav);
         audio.hidden = false;
@@ -124,6 +142,7 @@
       }
     } finally {
       generating = false;
+      progress.hidden = true;
       if (requestVoiceVersion !== voiceVersion) {
         report('Voice changed. Generate audio again.');
       }
