@@ -17,4 +17,4 @@ COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 RUN python -m pip install --no-cache-dir '.[mcp]'
 
-CMD ["sh", "-ec", ": \"${PLAYGROUND_PASSWORD:?Set PLAYGROUND_PASSWORD}\"; exec chatterbox-mcp --host 0.0.0.0 --port \"${PORT:-8080}\" --data-dir /data/voices --origin \"https://${RAILWAY_PUBLIC_DOMAIN:?Set RAILWAY_PUBLIC_DOMAIN}\" --origin http://healthcheck.railway.app"]
+CMD ["sh", "-ec", "exec chatterbox-mcp --host 0.0.0.0 --port \"${PORT:-8080}\" --data-dir /data/voices --origin \"https://${RAILWAY_PUBLIC_DOMAIN:?Set RAILWAY_PUBLIC_DOMAIN}\" --origin http://healthcheck.railway.app"]

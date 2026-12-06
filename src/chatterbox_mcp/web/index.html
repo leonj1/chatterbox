@@ -60,33 +60,22 @@
           <code id="endpoint" data-mcp-endpoint>/mcp</code>
         </li>
         <li>
-          <p>If the site requires sign-in, use HTTP Basic auth with username <code>playground</code> and your Playground password. If the tool asks for an <code>Authorization</code> header, use <code>Basic &lt;base64 of playground:password&gt;</code>.</p>
-        </li>
-        <li>
           <p>Upload a reference recording above. Once connected, ask your coding tool to call <code>synthesize_speech</code> with <code>{"text":"Hello from Chatterbox."}</code>. It accepts 1–300 characters of English text and returns a WAV using the most recently saved voice.</p>
         </li>
       </ol>
 
       <details>
         <summary>Claude Code setup</summary>
-        <p>Merge this into <code>.mcp.json</code> at the root of your coding project. If your server runs without a password, omit the <code>headers</code> entry.</p>
+        <p>Merge this into <code>.mcp.json</code> at the root of your coding project.</p>
         <pre><code>{
   "mcpServers": {
     "chatterbox": {
       "type": "http",
-      "url": "<span data-mcp-endpoint>YOUR_SITE_URL/mcp</span>",
-      "headers": {
-        "Authorization": "Basic ${CHATTERBOX_MCP_AUTH}"
-      }
+      "url": "<span data-mcp-endpoint>YOUR_SITE_URL/mcp</span>"
     }
   }
 }</code></pre>
-        <p>For a password-protected server, run this in Bash and enter your Playground password when prompted.</p>
-        <pre><code>read -rsp 'Playground password: ' chatterbox_password
-printf '\n'
-export CHATTERBOX_MCP_AUTH="$(printf 'playground:%s' "$chatterbox_password" | base64 | tr -d '\n')"
-unset chatterbox_password</code></pre>
-        <p>Start <code>claude</code> from that terminal in your project. Approve the server if prompted, then run <code>/mcp</code> in Claude Code to check the connection. <a href="https://code.claude.com/docs/en/mcp">Claude Code MCP docs</a></p>
+        <p>Start <code>claude</code> in your project. Approve the server if prompted, then run <code>/mcp</code> in Claude Code to check the connection. <a href="https://code.claude.com/docs/en/mcp">Claude Code MCP docs</a></p>
       </details>
     </section>
     <noscript>Enable JavaScript to manage saved recordings and use the Playground.</noscript>

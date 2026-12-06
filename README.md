@@ -98,9 +98,9 @@ chatterbox-mcp --model omnivoice
 
 OmniVoice uses Whisper Large v3 Turbo to transcribe the reference locally on each request. Set `HF_HOME` if you want to control where the two models' weights are stored. To fetch the weights before the first request, run `hf download k2-fsa/OmniVoice` and `hf download openai/whisper-large-v3-turbo`. Only model weights are reused across requests. On CPU, expect longer generation times than with Nano.
 
-For remote use, put the service behind an authenticated HTTPS reverse proxy, keeping the service on loopback. Preserve the external `Host` header and pass the exact public origin to `chatterbox-mcp --origin https://voice.example.com`. Configure the MCP client to authenticate to the proxy. Keep the service data directory private and avoid logging request bodies at the proxy.
+For private remote access, put the service behind an authenticated HTTPS reverse proxy, keeping the service on loopback. Preserve the external `Host` header and pass the exact public origin to `chatterbox-mcp --origin https://voice.example.com`. Configure the MCP client to authenticate to the proxy. Keep the service data directory private and avoid logging request bodies at the proxy.
 
-For Railway, deploy the checkout using the included Dockerfile. Generate a Railway domain, mount a volume at `/data`, set the healthcheck path to `/healthz`, and set `PLAYGROUND_PASSWORD` in the service variables. Sign in over HTTPS with the username `playground` and that password. The volume stores saved voices and the Nano model cache. Allow space for roughly 2 GiB of model weights.
+For Railway, deploy the checkout using the included Dockerfile. Generate a Railway domain, mount a volume at `/data`, and set the healthcheck path to `/healthz`. Anyone who can reach the public domain can use the Playground and manage its shared voice library. The volume stores saved voices and the Nano model cache. Allow space for roughly 2 GiB of model weights.
 
 Run the Gherkin acceptance tests with a deterministic renderer. The M4A scenarios require FFmpeg and ffprobe.
 
