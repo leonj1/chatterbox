@@ -2,17 +2,29 @@ import argparse
 import asyncio
 import logging
 import os
+from collections import OrderedDict
+from hashlib import sha256
 from io import BytesIO
 from urllib.parse import urlsplit
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from .qwen_protocol import MAX_AUDIO_BYTES, MAX_REQUEST_BYTES, RENDER_ERROR, WORKER_PATH, unpack_request
+from .qwen_protocol import (
+    MAX_AUDIO_BYTES,
+    MAX_REQUEST_BYTES,
+    REFERENCE_CACHE_PROTOCOL,
+    REFERENCE_MISS,
+    RENDER_ERROR,
+    WORKER_PATH,
+    unpack_request,
+)
+from .reference import MAX_REFERENCE_BYTES
 from .synthesis import transcript_chunks
 
 logger = logging.getLogger(__name__)
 MODEL_ID = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+MAX_CACHED_VOICES = 32
 
 
 class QwenSynthesizer:
@@ -27,15 +39,18 @@ class QwenSynthesizer:
             snapshot_download(MODEL_ID), device_map="cuda:0", dtype=torch.bfloat16, attn_implementation="sdpa",
         )
 
-    def __call__(self, text: str, reference: bytes) -> bytes:
-        import numpy as np
+    def prepare_reference(self, reference: bytes):
         import soundfile as sf
 
         with sf.SoundFile(BytesIO(reference)) as audio:
             samples = audio.read(dtype="float32", always_2d=True).mean(axis=1)
-            prompt = self.model.create_voice_clone_prompt(
+            return self.model.create_voice_clone_prompt(
                 ref_audio=(samples, audio.samplerate), x_vector_only_mode=True,
             )
+
+    def __call__(self, text: str, prompt) -> bytes:
+        import numpy as np
+        import soundfile as sf
 
         output = BytesIO()
         with sf.SoundFile(output, mode="w", samplerate=24_000, channels=1, format="WAV", subtype="PCM_16") as audio:
@@ -52,20 +67,39 @@ class QwenSynthesizer:
 
 
 async def run_worker(url: str, token: str, render: QwenSynthesizer) -> None:
+    prompts = OrderedDict()
     async for socket in connect(
-        url, additional_headers={"Authorization": f"Bearer {token}"},
+        url, additional_headers={"Authorization": f"Bearer {token}"}, subprotocols=[REFERENCE_CACHE_PROTOCOL],
         max_size=MAX_REQUEST_BYTES, max_queue=1, compression=None, logger=logger,
     ):
+        cache_enabled = socket.subprotocol == REFERENCE_CACHE_PROTOCOL
         logger.info("Connected to the synthesis service")
         try:
             async for message in socket:
                 try:
-                    text, reference = unpack_request(message)
+                    text, voice = unpack_request(message, cache_enabled=cache_enabled)
                 except ValueError:
                     await socket.close(code=1002)
                     break
+                digest = voice if cache_enabled else None
+                prompt = prompts.get(digest)
+                reference = voice
+                if cache_enabled and prompt is None:
+                    await socket.send(REFERENCE_MISS)
+                    reference = await socket.recv()
+                    if (not isinstance(reference, bytes) or not 1 <= len(reference) <= MAX_REFERENCE_BYTES
+                            or sha256(reference).digest() != digest):
+                        await socket.close(code=1002)
+                        break
                 try:
-                    result = await asyncio.to_thread(render, text, reference)
+                    if prompt is None:
+                        prompt = await asyncio.to_thread(render.prepare_reference, reference)
+                    if digest is not None:
+                        prompts[digest] = prompt
+                        prompts.move_to_end(digest)
+                        if len(prompts) > MAX_CACHED_VOICES:
+                            prompts.popitem(last=False)
+                    result = await asyncio.to_thread(render, text, prompt)
                 except Exception as exc:
                     logger.error("Qwen synthesis failed (%s)", type(exc).__name__)
                     result = RENDER_ERROR

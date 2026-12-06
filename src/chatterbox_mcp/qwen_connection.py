@@ -2,12 +2,13 @@ import asyncio
 import logging
 import wave
 from contextlib import suppress
+from hashlib import sha256
 from io import BytesIO
 from secrets import compare_digest
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from .qwen_protocol import MAX_AUDIO_BYTES, RENDER_ERROR, pack_request
+from .qwen_protocol import MAX_AUDIO_BYTES, REFERENCE_CACHE_PROTOCOL, REFERENCE_MISS, RENDER_ERROR, pack_request
 from .synthesis import SynthesisError
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,9 @@ class QwenConnection:
         self.authorization = f"Bearer {token}".encode()
         self.socket: WebSocket | None = None
         self.connected = False
+        self.cache_enabled = False
         self.result: asyncio.Future[bytes] | None = None
+        self.pending_reference: bytes | None = None
 
     async def listen(self, socket: WebSocket) -> None:
         supplied = socket.headers.get("authorization", "").encode()
@@ -43,7 +46,8 @@ class QwenConnection:
 
         self.socket = socket
         try:
-            await socket.accept()
+            self.cache_enabled = REFERENCE_CACHE_PROTOCOL in socket.scope.get("subprotocols", ())
+            await socket.accept(subprotocol=REFERENCE_CACHE_PROTOCOL if self.cache_enabled else None)
             self.connected = True
             logger.info("Qwen GPU worker connected")
             while True:
@@ -55,7 +59,11 @@ class QwenConnection:
                     await socket.close(code=1002)
                     break
                 wav = message.get("bytes")
-                if message.get("text") == RENDER_ERROR:
+                if message.get("text") == REFERENCE_MISS and self.pending_reference is not None:
+                    reference = self.pending_reference
+                    self.pending_reference = None
+                    await socket.send_bytes(reference)
+                elif message.get("text") == RENDER_ERROR:
                     result.set_exception(SynthesisError("Qwen synthesis failed. Check the GPU worker log and retry."))
                 elif wav and len(wav) <= MAX_AUDIO_BYTES and wav[:4] == b"RIFF" and wav[8:12] == b"WAVE":
                     result.set_result(wav)
@@ -76,11 +84,13 @@ class QwenConnection:
         if not self.connected or socket is None:
             raise SynthesisError(OFFLINE)
         try:
-            request = pack_request(text, reference_excerpt(reference))
+            excerpt = reference_excerpt(reference)
         except (wave.Error, EOFError) as exc:
             raise SynthesisError("Could not read the saved WAV reference. Upload the recording again.") from exc
+        request = pack_request(text, sha256(excerpt).digest() if self.cache_enabled else excerpt)
         result = asyncio.get_running_loop().create_future()
         self.result = result
+        self.pending_reference = excerpt if self.cache_enabled else None
 
         async def exchange() -> bytes:
             await socket.send_bytes(request)
@@ -98,6 +108,7 @@ class QwenConnection:
             raise SynthesisError(OFFLINE) from exc
         finally:
             self.result = None
+            self.pending_reference = None
             if result.done():
                 result.exception()
             else:

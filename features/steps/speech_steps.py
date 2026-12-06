@@ -4,6 +4,7 @@ import struct
 import subprocess
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from io import BytesIO
 from time import monotonic, sleep
 
@@ -14,7 +15,7 @@ from mcp.types import AudioContent, TextContent
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import connect
 
-from chatterbox_mcp.qwen_protocol import RENDER_ERROR, WORKER_PATH, unpack_request
+from chatterbox_mcp.qwen_protocol import REFERENCE_CACHE_PROTOCOL, REFERENCE_MISS, RENDER_ERROR, WORKER_PATH, unpack_request
 
 
 async def call_tool(url, text):
@@ -257,10 +258,12 @@ def wait_for_speech_job(context, status, method):
     raise AssertionError("The speech job did not finish")
 
 
-def connect_qwen_worker(context, token):
+def connect_qwen_worker(context, token, *, subprotocols=None):
     url = context.service.url.replace("http://", "ws://", 1)
     headers = {"Authorization": f"Bearer {token}"} if token else None
-    return connect(f"{url}{WORKER_PATH}", additional_headers=headers, open_timeout=5, close_timeout=1)
+    return connect(
+        f"{url}{WORKER_PATH}", additional_headers=headers, subprotocols=subprotocols, open_timeout=5, close_timeout=1,
+    )
 
 
 @when('a worker tries to connect with {credentials}')
@@ -284,6 +287,21 @@ def attach_qwen_worker(context):
     context.add_cleanup(context.qwen_worker.close)
 
 
+@given('a Qwen worker with an empty reference cache connects')
+@when('a Qwen worker with an empty reference cache reconnects')
+def attach_caching_qwen_worker(context):
+    context.qwen_worker = connect_qwen_worker(
+        context, context.service.qwen_worker_token, subprotocols=[REFERENCE_CACHE_PROTOCOL],
+    )
+    assert context.qwen_worker.subprotocol == REFERENCE_CACHE_PROTOCOL
+    context.add_cleanup(context.qwen_worker.close)
+
+
+@when('the Qwen worker disconnects')
+def close_qwen_worker(context):
+    context.qwen_worker.close()
+
+
 @when('the Qwen worker disconnects during synthesis')
 def disconnect_qwen_worker(context):
     unpack_request(context.qwen_worker.recv(timeout=5))
@@ -300,6 +318,18 @@ def fail_qwen_worker(context):
 def reply_from_qwen_worker(context, name):
     assert unpack_request(context.qwen_worker.recv(timeout=5)) == (context.transcript, context.recordings[name])
     context.qwen_worker.send(context.generated_wav)
+
+
+@when('the Qwen worker handles a cache {status} for the {name} recording and returns audio')
+def reply_from_caching_qwen_worker(context, status, name):
+    worker = context.qwen_worker
+    recording = context.recordings[name]
+    message = worker.recv(timeout=5)
+    assert unpack_request(message, cache_enabled=True) == (context.transcript, sha256(recording).digest())
+    if status == "miss":
+        worker.send(REFERENCE_MISS)
+        assert worker.recv(timeout=5) == recording
+    worker.send(context.generated_wav)
 
 
 @when('an MCP client starts a call with the transcript "{text}"')

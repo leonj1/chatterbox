@@ -21,6 +21,26 @@ Feature: Synthesize speech through the Qwen GPU worker
     And the call returns one playable PCM WAV audio block with MIME type audio/wav
     And the renderer was never called
 
+  Scenario: Send reference audio only when the worker is missing its speaker embedding
+    Given a Qwen worker with an empty reference cache connects
+    And the operator uploaded the first reference recording
+    When the browser starts a speech job with the transcript "Cache the first voice."
+    And the Qwen worker handles a cache miss for the first recording and returns audio
+    Then the speech job returns playable PCM WAV audio
+    When an MCP client starts a call with the transcript "Reuse the first voice."
+    And the Qwen worker handles a cache hit for the first recording and returns audio
+    Then the MCP call finishes
+    And the call returns one playable PCM WAV audio block with MIME type audio/wav
+    When the operator uploads the second reference recording
+    And the browser starts a speech job with the transcript "Use a different voice."
+    And the Qwen worker handles a cache miss for the second recording and returns audio
+    Then the speech job returns playable PCM WAV audio
+    When the Qwen worker disconnects
+    And a Qwen worker with an empty reference cache reconnects
+    And the browser starts a speech job with the transcript "Cache the latest voice again."
+    And the Qwen worker handles a cache miss for the second recording and returns audio
+    Then the speech job returns playable PCM WAV audio
+
   Scenario: Surface inference and connection failures and recover on reconnect
     Given the operator uploaded the first reference recording
     When the Playground submits the transcript "The worker is offline."
