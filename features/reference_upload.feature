@@ -14,6 +14,10 @@ Feature: Manage the active reference recording on the landing page
     When the client calls synthesize_speech with the transcript "Hello from Chatterbox."
     Then the MCP tool returns an error mentioning "Upload a reference recording"
 
+  Scenario: Accept a 60-second WAV recording
+    When the operator uploads the 60-second reference recording
+    Then the browser can retrieve the 60-second recording for playback
+
   Scenario Outline: Use an M4A upload for playback and speech synthesis
     Given the operator uploaded the first reference recording
     When the operator uploads an M4A recording of <seconds> seconds as <media_type>
@@ -29,7 +33,8 @@ Feature: Manage the active reference recording on the landing page
     Examples:
       | seconds | media_type  |
       | 6       | audio/mp4   |
-      | 30      | audio/x-m4a |
+      | 31      | audio/mp4   |
+      | 60      | audio/x-m4a |
 
   Scenario: Accept a nine-second M4A with stale duration metadata
     When the operator uploads a 9-second M4A whose header reports 3 seconds
@@ -41,9 +46,9 @@ Feature: Manage the active reference recording on the landing page
 
   Scenario: Determine that an M4A is too long from its decoded audio
     Given the operator uploaded the first reference recording
-    When the operator uploads a 31-second M4A whose header reports 9 seconds
+    When the operator uploads a 61-second M4A whose header reports 9 seconds
     Then the upload is rejected with HTTP 422
-    And the Playground error mentions "Found 31.000 seconds of audio."
+    And the Playground error mentions "Choose a recording between 6 and 60 seconds long. Found 61.000 seconds of audio."
     And the browser can retrieve the first recording for playback
 
   Scenario Outline: Reject an M4A replacement that cannot be used
@@ -56,7 +61,7 @@ Feature: Manage the active reference recording on the landing page
       | kind      |
       | malformed |
       | 5-second  |
-      | 31-second |
+      | 61-second |
 
   Scenario Outline: Reject an invalid replacement and keep the current recording
     Given the operator uploaded the first reference recording

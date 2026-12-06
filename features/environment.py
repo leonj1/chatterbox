@@ -85,11 +85,15 @@ def before_scenario(context, scenario):
     directory = Path(resources.enter_context(TemporaryDirectory()))
     context.renderer = Renderer()
     context.service = resources.enter_context(Service(directory, context.renderer))
-    context.recordings = {"first": pcm_wav(512, 6), "second": pcm_wav(1024, 7)}
+    context.recordings = {
+        "first": pcm_wav(512, 6),
+        "second": pcm_wav(1024, 7),
+        "60-second": pcm_wav(512, 60),
+    }
     context.invalid_recordings = {
         "malformed": b"Not a WAVE file",
         "short": pcm_wav(512, 5),
-        "long": pcm_wav(512, 31),
+        "long": pcm_wav(512, 61),
         "truncated": context.recordings["first"][:-100],
         "oversized": b"x" * (10 * 1024 * 1024 + 1),
     }

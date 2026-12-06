@@ -6,7 +6,7 @@ Build one Python service for a single operator. The operator opens the landing p
 
 - Serve the landing page and its WAV file picker at `/`. Mount the official Python MCP SDK’s Streamable HTTP endpoint at `/mcp` in the same ASGI app. Package the service as the `mcp` install extra. [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk), [MCP transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 - Use English Chatterbox Nano on CPU initially, with model and device settings for Turbo and CUDA. Both variants use `ChatterboxTurboTTS`. Pass the active recording via `audio_prompt_path` and encode the watermarked waveform as PCM WAV at `model.sr`. [Nano example](example_tts_nano.py#L5), [Model implementation](src/chatterbox/tts_turbo.py#L272)
-- Keep one active recording in a private, configurable data directory across restarts. Accept 6–30 seconds of mono or stereo PCM WAV at 8–96 kHz, up to 10 MiB. Recommend around 10 seconds of clear speech the operator has permission to use. The model requires more than five seconds. [Reference audio handling](src/chatterbox/tts_turbo.py#L242)
+- Keep one active recording in a private, configurable data directory across restarts. Accept 6–60 seconds of mono or stereo PCM WAV at 8–96 kHz, up to 10 MiB. Recommend around 10 seconds of clear speech the operator has permission to use. The model requires more than five seconds. [Reference audio handling](src/chatterbox/tts_turbo.py#L242)
 
 ## MCP tool contract
 

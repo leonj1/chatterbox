@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 MAX_REFERENCE_BYTES = 10 * 1024 * 1024
 MIN_REFERENCE_SECONDS = 6
-MAX_REFERENCE_SECONDS = 30
+MAX_REFERENCE_SECONDS = 60
 WAV_MEDIA_TYPE = "audio/wav"
 M4A_MEDIA_TYPES = frozenset({"audio/mp4", "audio/m4a", "audio/x-m4a"})
 REFERENCE_MEDIA_TYPES = M4A_MEDIA_TYPES | {WAV_MEDIA_TYPE}
@@ -31,7 +31,8 @@ class ReferenceDecoderUnavailable(InvalidReference):
 def check_duration(seconds: float) -> None:
     if not MIN_REFERENCE_SECONDS <= seconds <= MAX_REFERENCE_SECONDS:
         raise InvalidReference(
-            f"Choose a recording between 6 and 30 seconds long. Found {seconds:.3f} seconds of audio."
+            f"Choose a recording between {MIN_REFERENCE_SECONDS} and {MAX_REFERENCE_SECONDS} seconds long. "
+            f"Found {seconds:.3f} seconds of audio."
         )
 
 
