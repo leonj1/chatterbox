@@ -87,13 +87,49 @@ In **Playground**, choose a saved voice, enter up to 5,000 characters of English
 
 Connect your MCP client to `http://127.0.0.1:8000/mcp` over Streamable HTTP. Call `synthesize_speech` with `{"text": "This is a sample transcript."}`. Text must contain 1–300 characters after trimming. The tool uses the most recently saved voice and returns one `audio/wav` block with base64-encoded 16-bit PCM audio. When using Nano or Turbo, the service preserves Chatterbox's watermark. Client support determines whether the audio plays inline or needs to be saved to a file.
 
-Playground and MCP use [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice), the [default voice-cloning engine in VoiceStudio](https://github.com/leonj1/VoiceStudio/blob/main/docs/engines/omnivoice.md), on CPU by default. Clients send the transcript as usual. Server operators can select Chatterbox with `--model nano` or `--model turbo`, or use a CUDA device with `--device cuda`. The single inference worker accepts up to four unfinished requests, including the active request.
+The Railway deployment defaults to Qwen3-TTS on a remote GPU. For local installs, `chatterbox-mcp` defaults to [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) on CPU. You can select the GPU worker with `--model qwen`, select Chatterbox with `--model nano` or `--model turbo`, or run a local model with `--device cuda`. The synthesis queue accepts up to four unfinished requests, including the active request.
 
 OmniVoice uses Whisper Large v3 Turbo to transcribe the reference locally on each request. The first synthesis loads both models and downloads weights if needed. Set `HF_HOME` to change the cache location. Use `HF_HUB_OFFLINE=1` once the weights are cached to run offline. On CPU, expect longer generation times than with Nano.
 
 For private remote access, put the service behind an authenticated HTTPS reverse proxy, keeping the service on loopback. Preserve the external `Host` header and pass the exact public origin to `chatterbox-mcp --origin https://voice.example.com`. Configure the MCP client to authenticate to the proxy. Keep the service data directory private and avoid logging request bodies at the proxy.
 
-For Railway, deploy the checkout using the included Dockerfile. Generate a Railway domain, mount a volume at `/data`, and set the healthcheck path to `/healthz`. Anyone who can reach the public domain can use the Playground and manage its shared voice library. The volume stores saved voices and the model cache. Allow at least 5 GiB of free space for OmniVoice and Whisper weights, plus additional space for existing models and recordings.
+### Railway with a Qwen GPU worker
+
+Deploy the checkout using the included Dockerfile. Generate a Railway domain, mount the voice volume at `/data`, and set the health check to `/healthz`. Use one Railway replica because the WebSocket and the synthesis queue live in the same process. Set `QWEN_WORKER_TOKEN` in the Railway service variables to a random secret generated with `openssl rand -hex 32`.
+
+The GPU daemon opens an outbound WebSocket over TLS and reconnects after interruptions. It runs [Qwen3-TTS-12Hz-0.6B-Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) from the [SUP3RMASS1VE/Qwen3-TTS fork](https://github.com/SUP3RMASS1VE/Qwen3-TTS). It clones the saved voice from the first 30 seconds of its recording, using the speaker embedding. Each request sends the transcript and that excerpt to the GPU machine. If the daemon is offline, synthesis returns an unavailable error. You can explicitly switch Railway to CPU synthesis by setting `CHATTERBOX_MODEL=omnivoice`.
+
+On the Linux GPU machine, run the following from a checkout with Python 3.12, `uv`, Git, and a driver that supports CUDA 12.8.
+
+```sh
+uv venv --python 3.12 .qwen-worker/venv
+git clone https://github.com/SUP3RMASS1VE/Qwen3-TTS.git .qwen-worker/Qwen3-TTS
+git -C .qwen-worker/Qwen3-TTS checkout --detach 6989ff16835be83447365180695074953c22651b
+uv pip install --python .qwen-worker/venv/bin/python \
+  --index https://pypi.org/simple --default-index https://download.pytorch.org/whl/cu128 \
+  --index-strategy unsafe-best-match \
+  'torch==2.7.0+cu128' 'torchaudio==2.7.0+cu128' -r requirements-qwen-worker.txt
+```
+
+Create `.qwen-worker/worker.env` with mode `0600` and fill in the Railway domain and the shared secret.
+
+```dotenv
+QWEN_WORKER_URL=wss://your-service.up.railway.app/internal/qwen-worker
+QWEN_WORKER_TOKEN=your-shared-secret
+```
+
+Start the daemon under the systemd user manager. The first start downloads the model to the local cache before connecting. The transient service restarts after failures. Run the start command again after a reboot.
+
+```sh
+systemd-run --user --unit=chatterbox-qwen-worker \
+  --property=WorkingDirectory="$PWD" --property=Restart=always --property=RestartSec=10s \
+  --property=EnvironmentFile="$PWD/.qwen-worker/worker.env" \
+  --setenv=PYTHONPATH="$PWD/src:$PWD/.qwen-worker/Qwen3-TTS" \
+  --setenv=HF_HOME="$PWD/.qwen-worker/huggingface" \
+  "$PWD/.qwen-worker/venv/bin/python" -m chatterbox_mcp.qwen_worker
+```
+
+Check the daemon with `systemctl --user status chatterbox-qwen-worker` and `journalctl --user -u chatterbox-qwen-worker`. Railway's `/healthz` response includes `X-Qwen-Worker: connected` once the worker is online. Generate audio from a saved voice in the Playground to check synthesis. Anyone who can reach the public domain can use the Playground and manage its shared voice library.
 
 Run the Gherkin acceptance tests with a deterministic renderer. The M4A scenarios require FFmpeg and ffprobe.
 

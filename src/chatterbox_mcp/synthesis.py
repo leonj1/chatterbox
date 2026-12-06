@@ -2,8 +2,8 @@ import asyncio
 import logging
 import re
 import wave
-from collections.abc import Callable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections.abc import Awaitable, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from uuid import UUID
@@ -41,37 +41,60 @@ class VoiceNotFound(SynthesisError):
 
 
 class SynthesisWorker:
-    def __init__(self, reference: ReferenceStore, render: Callable[[str, Path], bytes], capacity: int):
+    def __init__(
+        self,
+        reference: ReferenceStore,
+        render: Callable[[str, Path], bytes],
+        capacity: int,
+        *,
+        render_remote: Callable[[str, bytes], Awaitable[bytes]] | None = None,
+    ):
         self.reference = reference
         self.render = render
+        self.render_remote = render_remote
         self.capacity = capacity
         self.pending = 0
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="chatterbox")
+        self.lock = asyncio.Lock()
+        self.jobs: set[asyncio.Task[bytes]] = set()
+        self.active: asyncio.Task | None = None
 
     async def synthesize(self, text: str, voice_id: UUID | None = None) -> bytes:
-        job, future = await self.submit(text, voice_id)
+        job = await self.submit(text, voice_id)
         try:
-            return await asyncio.shield(future)
+            return await asyncio.shield(job)
         except asyncio.CancelledError:
             # A queued call can be skipped, but a running call still owns its slot.
-            job.cancel()
+            if job is not self.active:
+                job.cancel()
             raise
 
-    async def submit(self, text: str, voice_id: UUID | None = None) -> tuple[Future[bytes], asyncio.Future[bytes]]:
+    async def submit(self, text: str, voice_id: UUID | None = None) -> asyncio.Task[bytes]:
         if self.pending >= self.capacity:
             raise SynthesisError("The synthesis queue is full. Retry when a request finishes.")
         self.pending += 1
         try:
             reference = await asyncio.to_thread(self._read_reference, voice_id)
-            job = self.executor.submit(self._render, text, reference)
         except BaseException:
             self.pending -= 1
             raise
-        future = asyncio.wrap_future(job)
-        future.add_done_callback(self._finished)
-        return job, future
+        job = asyncio.create_task(self._run(text, reference))
+        self.jobs.add(job)
+        job.add_done_callback(self._finished)
+        return job
 
-    def _finished(self, future: asyncio.Future) -> None:
+    async def _run(self, text: str, reference: bytes) -> bytes:
+        async with self.lock:
+            self.active = asyncio.current_task()
+            try:
+                if self.render_remote is not None:
+                    return await self.render_remote(text, reference)
+                return await asyncio.get_running_loop().run_in_executor(self.executor, self._render, text, reference)
+            finally:
+                self.active = None
+
+    def _finished(self, future: asyncio.Task[bytes]) -> None:
+        self.jobs.discard(future)
         self.pending -= 1
         if not future.cancelled():
             future.exception()  # Retrieve errors even if the client disconnected.
@@ -101,8 +124,11 @@ class SynthesisWorker:
             logger.error("Reference storage failed (%s)", type(exc).__name__)
             raise SynthesisError("Could not read the reference recording. Check the service data directory.") from exc
 
-    def close(self) -> None:
-        self.executor.shutdown(cancel_futures=True)
+    async def close(self) -> None:
+        for job in self.jobs:
+            job.cancel()
+        await asyncio.gather(*self.jobs, return_exceptions=True)
+        await asyncio.to_thread(self.executor.shutdown, cancel_futures=True)
 
 
 class ChatterboxSynthesizer:

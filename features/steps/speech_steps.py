@@ -11,6 +11,10 @@ from behave import given, then, when
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import AudioContent, TextContent
+from websockets.exceptions import InvalidStatus
+from websockets.sync.client import connect
+
+from chatterbox_mcp.qwen_protocol import RENDER_ERROR, WORKER_PATH, unpack_request
 
 
 async def call_tool(url, text):
@@ -251,6 +255,64 @@ def wait_for_speech_job(context, status, method):
             return
         sleep(0.01)
     raise AssertionError("The speech job did not finish")
+
+
+def connect_qwen_worker(context, token):
+    url = context.service.url.replace("http://", "ws://", 1)
+    headers = {"Authorization": f"Bearer {token}"} if token else None
+    return connect(f"{url}{WORKER_PATH}", additional_headers=headers, open_timeout=5, close_timeout=1)
+
+
+@when('a worker tries to connect with {credentials}')
+def reject_qwen_worker(context, credentials):
+    token = {
+        "the wrong token": "wrong-token",
+        "no token": None,
+        "the right token while a worker is connected": context.service.qwen_worker_token,
+    }[credentials]
+    try:
+        with connect_qwen_worker(context, token):
+            raise AssertionError("Unexpected worker connection accepted")
+    except InvalidStatus as exc:
+        assert exc.response.status_code == 403
+
+
+@given('the Qwen worker connects')
+@when('the Qwen worker reconnects')
+def attach_qwen_worker(context):
+    context.qwen_worker = connect_qwen_worker(context, context.service.qwen_worker_token)
+    context.add_cleanup(context.qwen_worker.close)
+
+
+@when('the Qwen worker disconnects during synthesis')
+def disconnect_qwen_worker(context):
+    unpack_request(context.qwen_worker.recv(timeout=5))
+    context.qwen_worker.close()
+
+
+@when('the Qwen worker reports a synthesis failure')
+def fail_qwen_worker(context):
+    unpack_request(context.qwen_worker.recv(timeout=5))
+    context.qwen_worker.send(RENDER_ERROR)
+
+
+@when('the Qwen worker receives the {name} recording and returns audio')
+def reply_from_qwen_worker(context, name):
+    assert unpack_request(context.qwen_worker.recv(timeout=5)) == (context.transcript, context.recordings[name])
+    context.qwen_worker.send(context.generated_wav)
+
+
+@when('an MCP client starts a call with the transcript "{text}"')
+def start_qwen_tool_call(context, text):
+    context.transcript = text
+    pool = ThreadPoolExecutor(max_workers=1)
+    context.add_cleanup(pool.shutdown, wait=False)
+    context.running_call = pool.submit(asyncio.run, call_tool(context.service.url, text))
+
+
+@then('the MCP call finishes')
+def finish_qwen_tool_call(context):
+    context.result = context.running_call.result(timeout=5)
 
 
 @then('the speech job returns playable PCM WAV audio')
