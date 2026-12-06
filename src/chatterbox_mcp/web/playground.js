@@ -5,6 +5,7 @@
   const feedback = document.querySelector('#playground-feedback');
   const audio = document.querySelector('#playground-audio');
   const maxCharacters = 5000;
+  const generationTimeoutMs = 30 * 60 * 1000;
   let generating = false;
   let lastVoiceVersion = voiceVersion;
 
@@ -36,14 +37,14 @@
       : 'Could not generate audio. Try again.');
   }
 
-  async function requestAudio(text, voice) {
+  async function requestAudio(text, voice, deadline) {
     const query = new URLSearchParams({ voice });
     let response = await fetch(`/speech/jobs?${query}`, {
       method: 'POST',
       cache: 'no-store',
       headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
       body: text,
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.any([deadline, AbortSignal.timeout(30000)]),
     });
     if (response.status !== 202) throw await responseError(response);
     const result = response.headers.get('location');
@@ -52,7 +53,10 @@
     }
     do {
       await new Promise(resolve => setTimeout(resolve, 1000));
-      response = await fetch(result, { cache: 'no-store', signal: AbortSignal.timeout(60000) });
+      response = await fetch(result, {
+        cache: 'no-store',
+        signal: AbortSignal.any([deadline, AbortSignal.timeout(60000)]),
+      });
     } while (response.status === 202);
 
     if (!response.ok || !response.headers.get('content-type')?.startsWith('audio/wav')) {
@@ -104,8 +108,9 @@
     report(length > 300
       ? 'Generating audio… Long transcripts can take several minutes.'
       : 'Generating audio…');
+    const deadline = AbortSignal.timeout(generationTimeoutMs);
     try {
-      const wav = await requestAudio(text, selectedVoiceId);
+      const wav = await requestAudio(text, selectedVoiceId, deadline);
       if (requestVoiceVersion === voiceVersion) {
         audio.src = URL.createObjectURL(wav);
         audio.hidden = false;
@@ -113,7 +118,9 @@
       }
     } catch (error) {
       if (requestVoiceVersion === voiceVersion) {
-        report(error.message || 'Could not generate audio. Try again.', true);
+        report(deadline.aborted
+          ? 'Audio generation did not finish within 30 minutes.'
+          : error.message || 'Could not generate audio. Try again.', true);
       }
     } finally {
       generating = false;

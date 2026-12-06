@@ -83,7 +83,7 @@ Open `http://127.0.0.1:8000/` and upload a WAV or M4A file up to 10 MiB. WAV upl
 
 Choosing a file uploads it immediately and adds it to the saved voices. The page lets you play or remove the selected recording. By default the service saves voices in `.chatterbox-mcp/`. Use `--data-dir` to change the location or `--initial-reference voice.wav` or `--initial-reference voice.m4a` to seed an empty voice list at startup.
 
-In **Playground**, choose a saved voice, enter up to 5,000 characters of English text, select **Generate audio**, then play the result. Long transcripts can take several minutes on CPU. Each request captures the selected recording when the server accepts it and computes fresh audio. The server holds a completed Playground result in memory for one download, for up to five minutes. Changing the selected voice clears the generated player.
+In **Playground**, choose a saved voice, enter up to 5,000 characters of English text, select **Generate audio**, then play the result. Long transcripts can take several minutes on CPU. The Playground waits up to 30 minutes, including time in the queue. Each request captures the selected recording when the server accepts it and computes fresh audio. The server holds a completed Playground result in memory for one download, for up to five minutes. Changing the selected voice clears the generated player.
 
 Connect your MCP client to `http://127.0.0.1:8000/mcp` over Streamable HTTP. Call `synthesize_speech` with `{"text": "This is a sample transcript."}`. Text must contain 1–300 characters after trimming. The tool uses the most recently saved voice and returns one `audio/wav` block with base64-encoded 16-bit PCM audio. When using Nano or Turbo, the service preserves Chatterbox's watermark. Client support determines whether the audio plays inline or needs to be saved to a file.
 
@@ -102,11 +102,45 @@ pip install -e '.[mcp,bdd]'
 python -m behave
 ```
 
+For an HTTP client, submit the transcript to `POST /speech/jobs` as plain text. Poll the returned `Location` while it responds with `202 Accepted`. A `200 OK` response contains the WAV. Set a 30-minute overall deadline in your client. Use `?voice=<saved-voice-id>` to select a saved voice, or omit it to use the most recently saved voice.
+
+```python
+import asyncio
+from pathlib import Path
+
+import httpx
+
+
+async def generate_audio(client):
+    response = await client.post(
+        "/speech/jobs",
+        content="This is a sample transcript.",
+        headers={"Content-Type": "text/plain; charset=UTF-8"},
+    )
+    response.raise_for_status()
+    location = response.headers["Location"]
+    while response.status_code == 202:
+        await asyncio.sleep(1)
+        response = await client.get(location)
+    response.raise_for_status()
+    return response.content
+
+
+async def main():
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:8000", timeout=60) as client:
+        wav = await asyncio.wait_for(generate_audio(client), timeout=30 * 60)
+    Path("speech.wav").write_bytes(wav)
+
+
+asyncio.run(main())
+```
+
 For a real-model smoke test, upload a speech reference and run this SDK client against the running service. Play `speech.wav`, upload another reference on the landing page, and repeat with the same transcript to check that the voice changes. The client prints the tool-call latency and WAV size.
 
 ```python
 import asyncio
 import base64
+from datetime import timedelta
 from pathlib import Path
 from time import perf_counter
 
@@ -120,7 +154,11 @@ async def main():
         async with ClientSession(read, write) as client:
             await client.initialize()
             start = perf_counter()
-            result = await client.call_tool("synthesize_speech", {"text": "This is a sample transcript."})
+            result = await client.call_tool(
+                "synthesize_speech",
+                {"text": "This is a sample transcript."},
+                read_timeout_seconds=timedelta(minutes=30),
+            )
             if result.isError:
                 raise RuntimeError(result.content)
             audio, = result.content
