@@ -44,6 +44,13 @@ audio { display: block; width: 100%; margin: 1rem 0; }
 #playground-feedback:empty { margin: 0; }
 #playground-audio { margin-bottom: 0; }
 .connection { padding-top: 1.25rem; border-top: 1px solid var(--border); }
+.connection ol { padding-inline-start: 1.5rem; }
+.connection li + li { margin-top: .85rem; }
+.connection details { margin-top: 1.25rem; }
+.connection summary { width: fit-content; cursor: pointer; color: var(--accent); font-weight: 650; }
+.connection details > p { margin-top: .65rem; }
+.connection a { color: var(--accent); }
+.connection pre { padding: .85rem; border-radius: .45rem; background: #252a38; white-space: pre-wrap; overflow-wrap: anywhere; }
 #endpoint { display: block; overflow-wrap: anywhere; width: fit-content; margin-top: .75rem; padding: .45rem .65rem; border-radius: .45rem; background: #252a38; color: var(--accent); }
 
 @media (max-width: 44rem) {

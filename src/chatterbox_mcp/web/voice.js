@@ -13,7 +13,10 @@ let voiceVersion = 0;
 let updatingVoices = true;
 let previewRequest;
 
-document.querySelector('#endpoint').textContent = new URL('/mcp', location.href).href;
+const mcpEndpoint = new URL('/mcp', location.origin).href;
+for (const element of document.querySelectorAll('[data-mcp-endpoint]')) {
+  element.textContent = mcpEndpoint;
+}
 
 function showPreview(blob) {
   if (preview.hasAttribute('src')) URL.revokeObjectURL(preview.src);
