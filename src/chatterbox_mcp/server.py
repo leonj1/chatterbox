@@ -2,8 +2,10 @@ import argparse
 import asyncio
 import base64
 import logging
+import os
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from hmac import compare_digest
 from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -57,9 +59,10 @@ def normalize_transcript(text: str, limit: int) -> str:
 
 
 class RequestPolicy:
-    def __init__(self, app, settings: TransportSecuritySettings):
+    def __init__(self, app, settings: TransportSecuritySettings, password: str | None):
         self.app = app
         self.security = TransportSecurityMiddleware(settings)
+        self.credentials = base64.b64encode(f"playground:{password}".encode()) if password else None
 
     async def __call__(self, scope, receive, send):
         async def send_no_store(message):
@@ -68,10 +71,22 @@ class RequestPolicy:
             await send(message)
 
         if scope["type"] == "http":
-            rejection = await self.security.validate_request(HTTPConnection(scope))
+            connection = HTTPConnection(scope)
+            rejection = await self.security.validate_request(connection)
             if rejection is not None:
                 await rejection(scope, receive, send_no_store)
                 return
+            is_healthcheck = scope["path"] == "/healthz" and scope["method"] in ("GET", "HEAD")
+            if self.credentials is not None and not is_healthcheck:
+                scheme, _, token = connection.headers.get("authorization", "").partition(" ")
+                if scheme.lower() != "basic" or not compare_digest(token.encode("latin-1"), self.credentials):
+                    challenge = PlainTextResponse(
+                        "Sign in to Voice Playground.",
+                        status_code=401,
+                        headers={"WWW-Authenticate": 'Basic realm="Voice Playground", charset="UTF-8"'},
+                    )
+                    await challenge(scope, receive, send_no_store)
+                    return
         await self.app(scope, receive, send_no_store)
 
 
@@ -82,6 +97,7 @@ def create_app(
     allowed_origins: tuple[str, ...] = (),
     render: Callable[[str, Path], bytes] | None = None,
     capacity: int = 4,
+    password: str | None = None,
 ) -> Starlette:
     reference = ReferenceStore(data_dir)
     worker = SynthesisWorker(reference, render or ChatterboxSynthesizer("nano", "cpu"), capacity)
@@ -189,6 +205,9 @@ def create_app(
             return audio_error(str(exc), 503)
         return Response(wav, media_type="audio/wav", headers=AUDIO_HEADERS)
 
+    async def healthcheck(request: Request) -> Response:
+        return PlainTextResponse("ok")
+
     async def landing_page(request: Request) -> Response:
         return FileResponse(
             WEB_ROOT / "index.html",
@@ -268,6 +287,7 @@ def create_app(
     app = Starlette(
         routes=[
             Route("/", landing_page),
+            Route("/healthz", healthcheck),
             Route("/reference", manage_reference, methods=["GET", "PUT", "DELETE"]),
             Route("/voices", manage_voices, methods=["GET", "POST"]),
             Route("/voices/{voice_id:uuid}", manage_reference, methods=["GET", "DELETE"]),
@@ -279,7 +299,7 @@ def create_app(
         ],
         lifespan=lifespan,
     )
-    app.add_middleware(RequestPolicy, settings=security)
+    app.add_middleware(RequestPolicy, settings=security, password=password)
     return app
 
 
@@ -347,6 +367,7 @@ def main() -> None:
         port=args.port,
         allowed_origins=tuple(args.origin),
         render=render,
+        password=os.environ.get("PLAYGROUND_PASSWORD"),
     )
     uvicorn.run(app, host=args.host, port=args.port, workers=1, access_log=False)
 
